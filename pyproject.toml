@@ -1,7 +1,9 @@
+# Tools that turn the source code into an installable Python package.
 [build-system]
 requires = ["setuptools>=69", "wheel"]
 build-backend = "setuptools.build_meta"
 
+# Basic package details shown by Python package tools.
 [project]
 name = "smart-file-organizer"
 version = "0.1.0.dev0"
@@ -11,6 +13,7 @@ requires-python = ">=3.12"
 license = { text = "LicenseRef-SmartFileOrganizer" }
 authors = [{ name = "TheronRadley" }]
 keywords = ["file organizer", "duplicates", "desktop", "customtkinter", "sqlite"]
+# Labels that describe the app, its audience, and supported environments.
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Win32 (MS Windows)",
@@ -23,35 +26,44 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Topic :: Utilities",
 ]
+# The desktop interface library required to run the app.
 dependencies = ["customtkinter>=5.2,<7"]
 
+# Extra tools used for testing, code checks, and packaging.
 [project.optional-dependencies]
 dev = ["pytest>=8", "ruff>=0.6", "pyinstaller>=6"]
 
+# Install a command that starts the app through its main function.
 [project.scripts]
 smart-file-organizer = "smart_file_organizer.main:main"
 
+# Links shown on the package page.
 [project.urls]
 Repository = "https://github.com/TheronRadley/smart-file-organizer"
 Issues = "https://github.com/TheronRadley/smart-file-organizer/issues"
 
+# Look for the Python package inside the source folder.
 [tool.setuptools.packages.find]
 where = ["src"]
 
+# Tell the test runner where tests and source files live and how strictly to run.
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
 addopts = "-ra --strict-markers"
 
+# Settings for the tool that checks and formats Python code.
 [tool.ruff]
 line-length = 120
 target-version = "py312"
 src = ["src", "tests"]
 extend-exclude = ["build", "dist"]
 
+# Choose the groups of checks to run and the exceptions to those checks.
 [tool.ruff.lint]
 select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF100"]
 ignore = ["SIM108", "B905"]
 
+# Allow one extra exception in test files.
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["SIM117"]
