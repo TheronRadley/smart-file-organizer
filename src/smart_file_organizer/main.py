@@ -13,7 +13,7 @@ from pathlib import Path
 from smart_file_organizer import __version__
 from smart_file_organizer.config import DATABASE_FILE_NAME, LOG_FILE_NAME, SETTINGS_FILE_NAME, load_settings
 from smart_file_organizer.core.history import HistoryRepository
-from smart_file_organizer.core.instance import try_acquire_instance_lock
+from smart_file_organizer.core.instance import announce_running, try_acquire_instance_lock
 from smart_file_organizer.core.recovery import unfinished_batches
 from smart_file_organizer.database.db import open_database
 from smart_file_organizer.logging_setup import configure_logging
@@ -45,6 +45,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "Close the other instance or check your permissions, then try again.",
                 smoke=smoke,
             )
+        announce_running()
         # Keep the lock through startup recovery, every write, and database close.
         with lock:
             return _run(data_dir, smoke=smoke)

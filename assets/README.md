@@ -1,10 +1,9 @@
 # Assets
 
-This folder is reserved for application artwork (icons, logos) used by the
-PyInstaller build.
+- `logo.png`: the project logo shown in the README.
+- `app.ico`: the Windows icon, made from the mark in the logo, in nine sizes from 16 to
+  256 pixels. `scripts/build_windows.py` puts it in the executable and next to the app's
+  libraries for its window; `packaging/windows/installer.iss` uses it for the installer.
 
-The project logo used in the README is at `assets/logo.png`. No Windows icon is
-bundled yet. To add one, place a Windows icon at
-`assets/app.ico` and pass `--icon assets/app.ico` to PyInstaller (see
-`docs/` and the README "Build a Windows executable" section). Only commit
-artwork you have the right to distribute under the project's license (see `LICENSE`).
+Only commit artwork you have the right to distribute under the project's license (see
+`LICENSE`).

@@ -12,6 +12,12 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    permissions:
+      contents: read
+      pull-requests: write # share failure details
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
 
@@ -29,20 +35,165 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements-dev.txt
 
+      # The checklist has its own job below, on several Windows versions.
       - name: Test source checkout
         env:
           SFO_REQUIRE_GUI: "1"
-        run: python -m pytest -q
+        run: |
+          set -o pipefail
+          python -m pytest -q --ignore=tests/test_windows_checklist.py 2>&1 | tee build-output.txt
 
       - name: Build executable
-        run: python scripts/build_windows.py
+        run: |
+          set -o pipefail
+          python scripts/build_windows.py 2>&1 | tee build-output.txt
 
       - name: Smoke-test packaged executable
-        run: python scripts/smoke_windows.py
+        run: |
+          set -o pipefail
+          python scripts/smoke_windows.py 2>&1 | tee build-output.txt
 
-      - name: Upload artifact
+      - name: Build installer
+        run: |
+          set -o pipefail
+          python scripts/build_installer.py 2>&1 | tee build-output.txt
+
+      - name: Test installer (install, run, update, uninstall)
+        run: |
+          set -o pipefail
+          python scripts/smoke_installer_windows.py 2>&1 | tee build-output.txt
+
+      - name: Upload app
         uses: actions/upload-artifact@v7
         with:
           name: SmartFileOrganizer-windows
           path: dist/SmartFileOrganizer/
           if-no-files-found: error
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v7
+        with:
+          name: SmartFileOrganizer-installer
+          path: dist/installer/
+          if-no-files-found: error
+
+      # After the uploads: these files carry a throwaway signature and must not be handed out.
+      - name: Rehearse signing
+        run: |
+          set -o pipefail
+          pwsh -NoProfile -File scripts/rehearse_signing.ps1 2>&1 | tee build-output.txt
+
+      - name: Share failure details on the pull request
+        if: failure() && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          {
+            echo "### Windows build failure (run ${{ github.run_id }})"
+            echo
+            echo '```'
+            tail -n 80 build-output.txt 2>/dev/null || echo "(no output; an earlier step failed)"
+            echo '```'
+          } > failure-details.md
+          gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file failure-details.md
+
+  checklist:
+    name: Safety checklist (${{ matrix.os }})
+    needs: build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # windows-11-arm is the only hosted desktop edition; it runs the same x64 build users get.
+        os: [windows-2022, windows-2025, windows-11-arm]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          architecture: x64
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+
+      - name: Download installer
+        uses: actions/download-artifact@v8
+        with:
+          name: SmartFileOrganizer-installer
+          path: installer
+
+      # Hosted runners allow long paths; ordinary Windows installations do not.
+      - name: Match the Windows default path limit
+        shell: pwsh
+        run: Set-ItemProperty HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem LongPathsEnabled 0
+
+      - name: Create FAT32, exFAT and SMB test volumes
+        shell: pwsh
+        run: ./scripts/checklist_volumes.ps1
+
+      - name: Install the app
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem installer -Filter *-setup.exe).FullName
+          $target = "$env:RUNNER_TEMP\installed"
+          $arguments = "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/DIR=$target"
+          $process = Start-Process $setup -ArgumentList $arguments -Wait -PassThru
+          if ($process.ExitCode) { throw "Setup failed with exit code $($process.ExitCode)" }
+
+      - name: Run the checklist
+        shell: bash
+        env:
+          SFO_REQUIRE_GUI: "1"
+          SFO_REQUIRE_CHECKLIST: "1"
+          SFO_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          PYTHONUTF8: "1"
+        run: |
+          python scripts/windows_checklist.py --packaged "$RUNNER_TEMP/installed/SmartFileOrganizer.exe" \
+            --output "checklist-${{ matrix.os }}.md"
+
+      - name: Upload record
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: checklist-${{ matrix.os }}
+          path: checklist-*.md
+
+  record:
+    name: Post checklist record
+    needs: checklist
+    if: always() && needs.checklist.result != 'skipped' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: checklist-*
+          merge-multiple: true
+
+      - name: Update the pull request comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMENTS: repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/comments
+        run: |
+          marker="<!-- windows-safety-checklist -->"
+          {
+            echo "$marker"
+            echo "## Windows safety checklist"
+            for record in checklist-*.md; do
+              name="${record#checklist-}"
+              printf '\n### %s\n\n' "${name%.md}"
+              cat "$record"
+            done
+          } > comment.md
+          id=$(gh api "$COMMENTS" --paginate --jq ".[] | select(.body | startswith(\"$marker\")) | .id" | head -n 1)
+          if [ -n "$id" ]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F body=@comment.md --silent
+          else
+            gh api "$COMMENTS" -F body=@comment.md --silent
+          fi

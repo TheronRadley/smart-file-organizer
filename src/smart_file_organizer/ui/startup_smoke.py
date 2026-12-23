@@ -13,7 +13,7 @@ from smart_file_organizer.core.organizer import build_plan, execute_plan
 from smart_file_organizer.core.resume import resume_batch
 from smart_file_organizer.core.scanner import scan_folder
 from smart_file_organizer.core.undo import preview_undo, undo_batch
-from smart_file_organizer.ui.app_window import NAV_ITEMS
+from smart_file_organizer.ui.app_window import NAV_ITEMS, icon_file
 
 if TYPE_CHECKING:
     from smart_file_organizer.ui.app_window import App
@@ -24,6 +24,8 @@ SMOKE_MARKER = "smoke-ok.txt"
 
 def smoke_round_trip(app: App) -> None:
     """Navigate every page, then cancel, resume, verify and undo one synthetic batch."""
+    if icon_file() is None:
+        raise RuntimeError("The window icon is missing from this build")
     for key, _ in NAV_ITEMS:
         app.show_page(key)
         app.update_idletasks()

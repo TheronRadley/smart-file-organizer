@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 from pathlib import Path
 from typing import IO
 
@@ -11,6 +12,8 @@ logger = logging.getLogger(__name__)
 
 # This small file is used to prevent two app windows from writing the same data at once.
 LOCK_FILE_NAME = "instance.lock"
+# The Windows installer looks for this name (AppMutex in packaging/windows/installer.iss).
+RUNNING_MUTEX_NAME = "SmartFileOrganizer-running"
 
 
 def try_acquire_instance_lock(data_dir: Path) -> IO[bytes] | None:
@@ -47,4 +50,23 @@ def try_acquire_instance_lock(data_dir: Path) -> IO[bytes] | None:
         handle.close()
         return None
     # The caller must keep this open until it has finished using the data.
+    return handle
+
+
+def announce_running() -> int | None:
+    """Tell the Windows installer that the app is open, so it never replaces files under a move.
+
+    Returns the mutex handle, which Windows releases when the process ends. Failing to
+    create it is harmless: the installer then only loses its early warning.
+    """
+    if sys.platform != "win32":
+        return None
+    import ctypes
+
+    create_mutex = ctypes.WinDLL("kernel32", use_last_error=True).CreateMutexW
+    create_mutex.restype = ctypes.c_void_p
+    create_mutex.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+    handle = create_mutex(None, 0, RUNNING_MUTEX_NAME)
+    if not handle:
+        logger.warning("Could not announce the running app to the installer (error %d)", ctypes.get_last_error())
     return handle
