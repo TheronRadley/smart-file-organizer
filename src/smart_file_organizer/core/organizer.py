@@ -610,7 +610,7 @@ def _apply_operation(
     try:
         if cancel_event is not None and cancel_event.is_set():
             return cancelled()
-        move_no_overwrite(
+        moved_file_id = move_no_overwrite(
             operation.source,
             target,
             expected_identity=operation.file_id,
@@ -633,7 +633,7 @@ def _apply_operation(
         return _write_move_result(history, operation_id, operation, target, STATUS_FAILED, describe_os_error(exc))
     # The outcome is journaled before the second read: a long check must not widen the
     # window in which a crash would leave a completed move unrecorded.
-    result = _write_move_result(history, operation_id, operation, target, STATUS_SUCCESS)
+    result = _write_move_result(history, operation_id, operation, target, STATUS_SUCCESS, moved_file_id=moved_file_id)
     if content_hash is None or not result.history_recorded:
         return result
     return _confirm_content(history, operation_id, result, target, content_hash, cancel_event)
@@ -672,10 +672,18 @@ def _write_move_result(
     status: str,
     reason: str = "",
     *,
+    moved_file_id: str | None = None,
     requeue: bool = False,
 ) -> OperationOutcome:
     try:
-        history.update_operation(operation_id, status, destination=str(target), error=reason or None, requeue=requeue)
+        history.update_operation(
+            operation_id,
+            status,
+            destination=str(target),
+            error=reason or None,
+            moved_file_id=moved_file_id,
+            requeue=requeue,
+        )
     except Exception:
         logger.exception("Could not record the move outcome for %s", operation.source.name)
         warning = "Could not record this outcome; check Recovery guidance in History"

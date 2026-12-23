@@ -187,7 +187,9 @@ def describe_os_error(exc: OSError) -> str:
     if getattr(exc, "winerror", None) in _WINDOWS_SHARING_ERRORS:
         return "In use by another program"
     if isinstance(exc, PermissionError):
-        return "Access denied"
+        # Opening a file, unlike moving one, does not say which of the two it was.
+        unknown = os.name == "nt" and getattr(exc, "winerror", None) is None
+        return "Access denied, or in use by another program" if unknown else "Access denied"
     if isinstance(exc, FileNotFoundError):
         longest = max(len(str(path or "")) for path in (exc.filename, exc.filename2))
         if os.name == "nt" and longest >= _WINDOWS_PATH_LIMIT:
@@ -253,6 +255,24 @@ def file_identity(stats: os.stat_result, path: Path | str | None = None) -> str 
     if os.name == "nt":
         return _windows_handle_identity(path)
     return None
+
+
+def file_ids_follow_location(path: Path | str) -> bool:
+    """Whether moving a file on this volume gives it a new ID.
+
+    FAT32 and exFAT, the usual formats of USB sticks and memory cards, derive the ID
+    from the position of the directory entry. NTFS and ReFS keep it for the life of
+    the file. False when the volume cannot be queried, which keeps ID checks strict.
+    """
+    windll = getattr(ctypes, "windll", None)
+    if windll is None:
+        return False
+    volume, filesystem = ctypes.create_unicode_buffer(32_768), ctypes.create_unicode_buffer(261)
+    return bool(
+        windll.kernel32.GetVolumePathNameW(ctypes.c_wchar_p(os.fspath(path)), volume, len(volume))
+        and windll.kernel32.GetVolumeInformationW(volume, None, 0, None, None, None, filesystem, len(filesystem))
+        and "FAT" in filesystem.value.upper()
+    )
 
 
 class _ByHandleFileInformation(ctypes.Structure):

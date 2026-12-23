@@ -15,6 +15,7 @@ unverified paths and does not tell users to delete uncertain entries.
 from __future__ import annotations
 
 import logging
+import os
 import stat
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,7 +35,7 @@ from smart_file_organizer.core.models import (
     BatchRecord,
     OperationRecord,
 )
-from smart_file_organizer.core.scanner import file_identity
+from smart_file_organizer.core.scanner import file_identity, file_ids_follow_location
 
 logger = logging.getLogger(__name__)
 
@@ -168,7 +169,7 @@ def locate(
         operation.file_id is None
         or not stat.S_ISREG(stats.st_mode)
         or is_reparse_entry(stats)
-        or file_identity(stats, entry) != operation.file_id
+        or not _identity_matches(stats, entry, operation)
         or (operation.size_bytes is not None and stats.st_size != operation.size_bytes)
         or (operation.modified_ns is not None and stats.st_mtime_ns != operation.modified_ns)
     ):
@@ -180,3 +181,16 @@ def locate(
         except OSError:
             return UNVERIFIED
     return VERIFIED
+
+
+def _identity_matches(stats: os.stat_result, entry: Path, operation: OperationRecord) -> bool:
+    """Compare IDs, allowing for a move whose outcome, and so the file's new ID, was never recorded.
+
+    Only FAT32 and exFAT change the ID. Name, size and timestamp then have to do,
+    together with the recorded SHA-256 when there is one.
+    """
+    organized = str(entry) == operation.destination_path
+    if file_identity(stats, entry) == (operation.organized_file_id if organized else operation.file_id):
+        return True
+    outcome_lost = operation.moved_file_id is None if organized else operation.undo_status is not None
+    return outcome_lost and file_ids_follow_location(entry)

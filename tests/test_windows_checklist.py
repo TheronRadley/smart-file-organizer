@@ -19,15 +19,17 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from collections.abc import Iterator
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 
 from smart_file_organizer.config import COLLISION_RENAME, COLLISION_SKIP, DATABASE_FILE_NAME, Settings
 from smart_file_organizer.core import organizer
 from smart_file_organizer.core.classifier import Classifier
-from smart_file_organizer.core.export import history_export, write_export
+from smart_file_organizer.core.export import ExportError, history_export, write_export
 from smart_file_organizer.core.fileops import move_no_overwrite
 from smart_file_organizer.core.history import HistoryRepository
 from smart_file_organizer.core.models import OP_MOVE, STATUS_FAILED, STATUS_SKIPPED, STATUS_SUCCESS, ScanOptions
@@ -51,7 +53,7 @@ def _plan(root: Path, *, collision: str = COLLISION_RENAME, recursive: bool = Fa
 
 def _verbatim(path: Path) -> str:
     r"""The ``\\?\`` form, which Windows uses exactly as written."""
-    text = os.path.abspath(path.parent) + "\\" + path.name
+    text = os.path.abspath(path.parent).rstrip("\\") + "\\" + path.name  # A drive or share root already ends in one.
     return "\\\\?\\UNC\\" + text[2:] if text.startswith("\\\\") else "\\\\?\\" + text
 
 
@@ -64,9 +66,13 @@ def _write_verbatim(path: Path, content: bytes, mtime: int | None = None) -> Non
 
 def _every_file(root: Path) -> dict[str, bytes]:
     """Relative path and content of every file, read verbatim so no name is normalised away."""
+
+    def fail(error: OSError) -> None:
+        raise error
+
     base = _verbatim(root)
     files: dict[str, bytes] = {}
-    for folder, _dirs, names in os.walk(base):
+    for folder, _dirs, names in os.walk(base, onerror=fail):
         for name in names:
             path = f"{folder}\\{name}"
             with open(path, "rb") as handle:
@@ -126,7 +132,12 @@ def test_stop_while_scanning(workspace: Path, history: HistoryRepository) -> Non
             assert not watcher.start(), "Start must not create a second watcher while stopping"
         watchers = [thread for thread in threading.enumerate() if thread.name == f"watch-{workspace.name}"]
         assert len(watchers) <= 1
-        assert watcher.wait_stopped(60) and watcher.status == WATCHER_STOPPED
+        requested = time.monotonic()
+        while not watcher.wait_stopped(5):
+            frame = sys._current_frames().get(watchers[0].ident or 0) if watchers else None
+            where = "".join(traceback.format_stack(frame)[-6:]) if frame else "no thread"
+            assert time.monotonic() - requested < 30, f"still stopping in round {_round}: {watcher.events[-3:]} {where}"
+        assert watcher.status == WATCHER_STOPPED
     assert caught_stopping >= 5, "the stop was not issued during a scan"
     assert history.count_batches() == 0
     assert len(list(workspace.iterdir())) == 20_000 and not (workspace / "Documents").exists()
@@ -232,7 +243,7 @@ def test_locked_source(workspace: Path, history: HistoryRepository, verify: bool
     plan = _plan(workspace)
     with _locked(source):
         outcome = execute_plan(plan, history=history, verify_content=verify)
-        assert outcome.failed_count == 1 and "In use by another program" in _reasons(outcome)[0]
+        assert outcome.failed_count == 1 and "in use by another program" in _reasons(outcome)[0].lower()
         assert resume_batch(outcome.batch_id, history, verify_content=verify).failed == 1
     assert source.read_bytes() == b"open in an editor"
     assert resume_batch(outcome.batch_id, history, verify_content=verify).moved == 1
@@ -285,8 +296,16 @@ def test_category_folder_is_a_junction(
 # ----- 5. Unusual file names ------------------------------------------------
 
 
+@pytest.fixture
+def short_folder() -> Iterator[Path]:
+    """Close to the drive root, to leave room for a 200-character name inside the 260-character path limit."""
+    with TemporaryDirectory(prefix="sfo-", dir=Path.home()) as folder:
+        yield Path(folder)
+
+
 @pytest.mark.checklist("5", "Spaces, Unicode, emoji and 200+ character names move intact and undo intact")
-def test_unusual_names(workspace: Path, history: HistoryRepository) -> None:
+def test_unusual_names(short_folder: Path, history: HistoryRepository) -> None:
+    workspace = short_folder
     names = [
         "with  two spaces.pdf",
         " leading space.pdf",
@@ -303,14 +322,8 @@ def test_unusual_names(workspace: Path, history: HistoryRepository) -> None:
     for name in names:
         make_file(workspace / name, name.encode())
     outcome = execute_plan(_plan(workspace), history=history, verify_content=True)
-    # The longest name can exceed the classic path limit here, which must be reported, not truncated.
-    refused = [item for item in outcome.outcomes if item.status != STATUS_SUCCESS]
-    assert all("long" * 50 in item.source and "too long" in item.reason for item in refused), _reasons(outcome)
-    moved = _every_file(workspace / "Documents")
-    expected = {name: name.encode() for name in names}
-    for item in refused:
-        assert Path(item.source).read_bytes() == expected.pop(Path(item.source).name)
-    assert moved == expected
+    assert outcome.success_count == len(names), _reasons(outcome)
+    assert _every_file(workspace / "Documents") == {name: name.encode() for name in names}
     assert undo_batch(outcome.batch_id, history).fully_reversed
     assert _every_file(workspace) == {name: name.encode() for name in names}
 
@@ -395,6 +408,20 @@ def test_organize_on_volume(volume: Path, history: HistoryRepository) -> None:
     }
 
 
+@pytest.mark.checklist("6", "A report can be exported to FAT32, exFAT and SMB, and replaced only when that is approved")
+def test_export_to_volume(volume: Path, history: HistoryRepository) -> None:
+    make_file(volume / "photo.jpg", b"photo")
+    execute_plan(_plan(volume), history=history)
+    report = volume / "history.csv"
+    write_export(history_export(history), report)
+    first = report.read_bytes()
+    with pytest.raises(ExportError, match="already exists"):
+        write_export(history_export(history), report)
+    assert b"photo.jpg" in first and report.read_bytes() == first
+    write_export(history_export(history), report, overwrite=True)
+    assert sorted(path.name for path in volume.iterdir()) == ["Images", "history.csv"]
+
+
 @pytest.mark.checklist("6", "The rename itself refuses an occupied name on FAT32, exFAT and SMB, changing neither file")
 def test_volume_never_overwrites(volume: Path) -> None:
     source, target = make_file(volume / "a.bin", b"source"), make_file(volume / "b.bin", b"target")
@@ -404,9 +431,10 @@ def test_volume_never_overwrites(volume: Path) -> None:
 
 
 @pytest.mark.checklist("6", "A batch interrupted on FAT32, exFAT or SMB can be resumed and then undone")
+@pytest.mark.parametrize("verify", [False, True], ids=["metadata", "sha256"])
 @pytest.mark.parametrize("after_move", [False, True], ids=["before-rename", "after-rename"])
 def test_resume_on_volume(
-    volume: Path, history: HistoryRepository, monkeypatch: pytest.MonkeyPatch, after_move: bool
+    volume: Path, history: HistoryRepository, monkeypatch: pytest.MonkeyPatch, after_move: bool, verify: bool
 ) -> None:
     expected = {f"file{index}.pdf": f"content {index}".encode() for index in range(3)}
     for name, content in expected.items():
@@ -417,24 +445,24 @@ def test_resume_on_volume(
 
     real_move = organizer.move_no_overwrite
 
-    def move(source: Path, destination: Path, **kwargs) -> None:
+    def move(source: Path, destination: Path, **kwargs) -> str | None:
         if source.name == "file1.pdf":
             if after_move:
                 real_move(source, destination, **kwargs)
             raise Crash
-        real_move(source, destination, **kwargs)
+        return real_move(source, destination, **kwargs)
 
     with monkeypatch.context() as patch:
         patch.setattr(organizer, "move_no_overwrite", move)
         with pytest.raises(Crash):
-            execute_plan(_plan(volume), history=history, verify_content=True)
+            execute_plan(_plan(volume), history=history, verify_content=verify)
     history.recover_interrupted()
     batch_id = history.list_batches()[0].id
-    result = resume_batch(batch_id, history, verify_content=True)
+    result = resume_batch(batch_id, history, verify_content=verify)
     assert result.finished, result
     assert _every_file(volume) == {f"Documents\\{name}": content for name, content in expected.items()}
     assert undo_batch(batch_id, history).fully_reversed
-    assert _every_file(volume) == expected
+    assert _every_file(volume) == expected and not (volume / "Documents").exists()
 
 
 @pytest.mark.checklist("6", "A move to another drive is refused; there is no copy-and-delete fallback")
@@ -443,6 +471,43 @@ def test_no_cross_volume_fallback(tmp_path: Path, volume: Path) -> None:
     with pytest.raises(OSError):
         move_no_overwrite(source, volume / "a.bin")
     assert source.read_bytes() == b"content" and list(volume.iterdir()) == []
+
+
+@pytest.mark.checklist(
+    "6", "A batch on a FAT32 or exFAT drive can be undone after unplugging the drive and returning it"
+)
+@pytest.mark.parametrize("name", ["FAT32", "exFAT"])
+def test_undo_after_unplugging(name: str, tmp_path: Path, history: HistoryRepository) -> None:
+    base, disk = os.environ.get(VOLUMES[name]), os.environ.get(f"{VOLUMES[name]}_DISK")
+    if not base or not disk:
+        message = f"No scratch {name} disk image; run scripts/checklist_volumes.ps1 first"
+        pytest.fail(message) if REQUIRED else pytest.skip(message)
+    root = Path(base) / f"sfo-{time.time_ns()}"
+    for index in range(3):
+        make_file(root / f"file{index}.pdf", f"content {index}".encode())
+    batch_id = execute_plan(_plan(root), history=history).batch_id
+
+    def diskpart(*commands: str) -> None:
+        script = tmp_path / "diskpart.txt"
+        script.write_text("\n".join([f'select vdisk file="{disk}"', *commands]), encoding="ascii")
+        subprocess.run(["diskpart", "/s", str(script)], check=True, capture_output=True, timeout=60)
+
+    def wait_until(present: bool) -> None:
+        deadline = time.monotonic() + 30
+        while root.is_dir() != present:
+            assert time.monotonic() < deadline, f"{base} did not {'return' if present else 'go away'}"
+            time.sleep(0.2)
+
+    diskpart("detach vdisk")
+    wait_until(False)
+    try:
+        with pytest.raises(UndoError, match="could not be verified"):
+            undo_batch(batch_id, history)
+    finally:
+        diskpart("attach vdisk")
+    wait_until(True)
+    assert undo_batch(batch_id, history).fully_reversed
+    assert _every_file(root) == {f"file{index}.pdf": f"content {index}".encode() for index in range(3)}
 
 
 # ----- 7. Recovery from History ---------------------------------------------

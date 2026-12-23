@@ -217,6 +217,16 @@ def _same_file(path: Path, operation: OperationRecord) -> bool:
         return False
 
 
+def _record_as_moved(operation: OperationRecord, history: HistoryRepository) -> None:
+    """Record a move found to have happened, with the file's new ID where the move changed it."""
+    path = Path(operation.destination_path or "")
+    try:
+        found = file_identity(path.lstat(), path)
+    except OSError:
+        found = None  # Gone again since it was located; Undo will say so.
+    history.update_operation(operation.id, STATUS_SUCCESS, moved_file_id=found if found != operation.file_id else None)
+
+
 def _classify_restore(operation: OperationRecord, look: Locator) -> ResumeItem:
     """A recorded move whose undo has not finished."""
     source, destination = Path(operation.source_path or ""), Path(operation.destination_path or "")
@@ -275,7 +285,7 @@ def _resume_organize(
     recorded = 0
     for item in preview.with_action(RESUME_RECORD):
         assert item.operation is not None
-        history.update_operation(item.operation.id, STATUS_SUCCESS)
+        _record_as_moved(item.operation, history)
         if item.operation.content_hash is not None:
             history.set_content_result(item.operation.id, True)  # Compared while locating the file.
         recorded += 1
@@ -352,7 +362,7 @@ def _resume_undo(preview: ResumePreview, history: HistoryRepository, cancel_even
             if operation.status == STATUS_SUCCESS:
                 history.set_undo_result(operation.id, UNDO_DONE)
             else:
-                history.update_operation(operation.id, STATUS_SUCCESS)  # Now recorded, so Undo restores it below.
+                _record_as_moved(operation, history)  # Undo restores it below.
             recorded += 1
     manual = preview.with_action(RESUME_MANUAL)
     messages = [f"Left as is, {item.source.name}: {item.reason}" for item in manual]

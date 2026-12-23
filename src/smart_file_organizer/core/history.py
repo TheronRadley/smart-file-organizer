@@ -162,14 +162,15 @@ class HistoryRepository:
         destination: str | None = None,
         error: str | None = None,
         content_hash: str | None = None,
+        moved_file_id: str | None = None,
         requeue: bool = False,
     ) -> None:
         """Record an outcome. ``requeue`` also puts the untouched file back on the waiting list."""
         with self._db.transaction() as connection:
             cursor = connection.execute(
                 "UPDATE operations SET status = ?, error = ?, destination_path = COALESCE(?, destination_path),"
-                " content_hash = COALESCE(?, content_hash) WHERE id = ?",
-                (status, error, destination, content_hash, operation_id),
+                " content_hash = COALESCE(?, content_hash), moved_file_id = COALESCE(?, moved_file_id) WHERE id = ?",
+                (status, error, destination, content_hash, moved_file_id, operation_id),
             )
             if cursor.rowcount != 1:
                 raise RuntimeError("The move's history record is missing")
@@ -378,4 +379,5 @@ def _operation_from_row(row: sqlite3.Row) -> OperationRecord:
         undone_at=row["undone_at"],
         content_hash=row["content_hash"],
         content_verified=None if row["content_verified"] is None else bool(row["content_verified"]),
+        moved_file_id=row["moved_file_id"],
     )

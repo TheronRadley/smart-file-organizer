@@ -51,6 +51,8 @@ New-SmbShare -Name $share -Path (Join-Path $Folder "share") -FullAccess "$env:US
 $variables = @(
     "SFO_CHECKLIST_FAT32=$($Fat32Letter):\",
     "SFO_CHECKLIST_EXFAT=$($ExfatLetter):\",
+    "SFO_CHECKLIST_FAT32_DISK=$(Join-Path $Folder 'fat32.vhd')",
+    "SFO_CHECKLIST_EXFAT_DISK=$(Join-Path $Folder 'exfat.vhd')",
     "SFO_CHECKLIST_SMB=\\localhost\$share"
 )
 $variables

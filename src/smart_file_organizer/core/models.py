@@ -247,6 +247,12 @@ class OperationRecord:
     undone_at: float | None
     content_hash: str | None = None  # SHA-256 taken just before the move, when enabled
     content_verified: bool | None = None  # whether the moved file still matched that hash
+    moved_file_id: str | None = None  # the file's ID after the move, where moving it changed that
+
+    @property
+    def organized_file_id(self) -> str | None:
+        """The ID the file should have at its organized location."""
+        return self.moved_file_id or self.file_id
 
 
 @dataclass(frozen=True)

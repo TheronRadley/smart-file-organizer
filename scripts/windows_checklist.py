@@ -144,7 +144,7 @@ def main() -> int:
         code = subprocess.run([*command, "-o", "junit_family=xunit1"], cwd=ROOT, check=False).returncode
         outcomes = read_outcomes(report) if report.is_file() else []
     record = render(outcomes, environment(), extra)
-    options.output.write_text(record, encoding="utf-8")
+    options.output.write_text(record, encoding="utf-8", newline="\n")
     print(record)
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(summary, "a", encoding="utf-8") as handle:

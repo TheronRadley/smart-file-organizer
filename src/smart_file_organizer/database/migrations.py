@@ -84,6 +84,8 @@ MIGRATIONS: tuple[tuple[int, tuple[str, ...]], ...] = (
             "CREATE INDEX idx_planned_moves_batch ON planned_moves(batch_id)",
             "ALTER TABLE operations ADD COLUMN content_hash TEXT",
             "ALTER TABLE operations ADD COLUMN content_verified INTEGER",
+            # FAT32 and exFAT give a file a new ID when it moves; Undo needs the new one.
+            "ALTER TABLE operations ADD COLUMN moved_file_id TEXT",
         ),
     ),
 )
