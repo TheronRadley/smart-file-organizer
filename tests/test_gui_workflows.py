@@ -8,81 +8,22 @@ from __future__ import annotations
 
 import json
 import threading
-import time
 from pathlib import Path
 
 import pytest
 
-from smart_file_organizer.config import DATABASE_FILE_NAME, SETTINGS_FILE_NAME, load_settings
-from smart_file_organizer.core.history import HistoryRepository
 from smart_file_organizer.core.models import STATUS_SUCCESS, ScanOptions
 from smart_file_organizer.core.organizer import build_plan, execute_plan
 from smart_file_organizer.core.scanner import scan_folder
-from smart_file_organizer.database.db import open_database
-from smart_file_organizer.ui.context import AppContext
 
-from .conftest import make_file
-from .test_startup_smoke import REQUIRE_GUI, require_desktop
-
-
-@pytest.fixture
-def app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    require_desktop()
-    if not REQUIRE_GUI:
-        pytest.importorskip("customtkinter")
-    from smart_file_organizer.ui.app_window import App
-    from smart_file_organizer.ui.components import dialogs
-
-    questions: list[str] = []
-
-    def confirm(_parent, _title, message: str) -> bool:
-        questions.append(message)
-        return True
-
-    def unexpected(_parent, title: str, message: str) -> None:
-        raise AssertionError(f"Unexpected dialog: {title}: {message}")
-
-    monkeypatch.setattr(dialogs, "confirm", confirm)
-    monkeypatch.setattr(dialogs, "error", unexpected)
-    monkeypatch.setattr(dialogs, "info", unexpected)
-    data_dir = tmp_path / "appdata"
-    data_dir.mkdir()
-    settings_path = data_dir / SETTINGS_FILE_NAME
-    database, _ = open_database(data_dir / DATABASE_FILE_NAME)
-    window = None
-    try:
-        window = App(
-            AppContext(
-                settings=load_settings(settings_path),
-                settings_path=settings_path,
-                data_dir=data_dir,
-                database=database,
-                history=HistoryRepository(database),
-                log_path=data_dir / "app.log",
-            )
-        )
-        window.questions = questions
-        window.update()
-        yield window
-    finally:
-        if window is not None:
-            window.on_close()
-        database.close()
-
-
-def _wait_until_idle(app) -> None:
-    deadline = time.monotonic() + 30
-    while app.runner.any_busy():
-        assert time.monotonic() < deadline, "the background task did not finish"
-        app.update()
-        time.sleep(0.01)
-    app.update()
+from .conftest import make_file, wait_until_idle
 
 
 def _rows(table) -> list[tuple[str, ...]]:
     return [table.tree.item(iid, "values") for iid in table.tree.get_children("")]
 
 
+@pytest.mark.checklist("7", "Resume batch… and Undo batch… work from the History page, and every button is reachable")
 def test_settings_resume_and_undo_through_the_real_pages(app, workspace: Path) -> None:
     app.show_page("settings")
     settings_page = app.page("settings")
@@ -124,7 +65,7 @@ def test_settings_resume_and_undo_through_the_real_pages(app, workspace: Path) -
     assert "never started" in page._banner._label.cget("text")
 
     page._resume()
-    _wait_until_idle(app)
+    wait_until_idle(app)
     assert "2 file(s) will be moved" in app.questions[-1]
     assert sorted(path.name for path in (workspace / "Documents").iterdir()) == names
     assert history.get_batch(outcome.batch_id).status == "completed"
@@ -136,6 +77,6 @@ def test_settings_resume_and_undo_through_the_real_pages(app, workspace: Path) -
     app.update()
     assert any("Verified" in row for row in _rows(page._operations))
     page._undo()
-    _wait_until_idle(app)
+    wait_until_idle(app)
     assert sorted(path.name for path in workspace.iterdir()) == names
     assert history.get_batch(outcome.batch_id).status == "undone"

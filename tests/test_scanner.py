@@ -5,7 +5,8 @@ from pathlib import Path
 import pytest
 
 from smart_file_organizer.core.models import ScanOptions
-from smart_file_organizer.core.scanner import ScanError, file_identity, scan_folder
+from smart_file_organizer.core.scanner import ScanError, describe_os_error, file_identity, scan_folder
+from smart_file_organizer.utils.paths import win32_name_problem
 
 from .conftest import is_root_user, make_file, symlinks_supported
 
@@ -165,3 +166,20 @@ def test_file_identity_recovers_when_stat_has_zero_inode(workspace: Path) -> Non
     assert file_identity(zero_ino_stats) is None
     assert file_identity(zero_ino_stats, target) is not None
     assert file_identity(zero_ino_stats, target) == file_identity(real_stats, target)
+
+
+@pytest.mark.parametrize("name", ["report.pdf.", "report.pdf ", "CON", "con.txt", "NUL .log", "Com1.csv"])
+def test_names_windows_would_rewrite_are_recognised(name: str) -> None:
+    assert win32_name_problem(name)
+
+
+@pytest.mark.parametrize("name", ["report.pdf", ".hidden", "console.txt", "a.con", "com10.txt", " leading"])
+def test_ordinary_names_are_not_flagged(name: str) -> None:
+    assert win32_name_problem(name) is None
+
+
+def test_sharing_violation_is_not_reported_as_missing_rights() -> None:
+    error = PermissionError(13, "The process cannot access the file")
+    assert describe_os_error(error) == "Access denied"
+    error.winerror = 32
+    assert describe_os_error(error) == "In use by another program"

@@ -24,12 +24,20 @@ from smart_file_organizer.core.models import (
     ScanProgress,
     ScanResult,
 )
-from smart_file_organizer.utils.paths import app_data_dir, is_link_like, is_within, protected_root_reason
+from smart_file_organizer.utils.paths import (
+    app_data_dir,
+    is_link_like,
+    is_within,
+    protected_root_reason,
+    win32_name_problem,
+)
 
 logger = logging.getLogger(__name__)
 
 ProgressCallback = Callable[[ScanProgress], None]
 PROGRESS_INTERVAL = 200
+_WINDOWS_SHARING_ERRORS = frozenset({32, 33})  # ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+_WINDOWS_PATH_LIMIT = 260  # MAX_PATH, unless the system and the program both opt out of it
 
 
 class ScanError(OSError):
@@ -118,6 +126,10 @@ def scan_folder(
                 result.skipped_links += 1
                 continue
 
+            if os.name == "nt" and (problem := win32_name_problem(child.name)):
+                result.issues.append(ScanIssue(str(child_path), problem))
+                continue
+
             if child.is_dir(follow_symlinks=False):
                 if (
                     child.name.casefold() in excluded_folders
@@ -172,9 +184,14 @@ def scan_folder(
 
 def describe_os_error(exc: OSError) -> str:
     """User-facing description of a filesystem error (no stack traces)."""
+    if getattr(exc, "winerror", None) in _WINDOWS_SHARING_ERRORS:
+        return "In use by another program"
     if isinstance(exc, PermissionError):
         return "Access denied"
     if isinstance(exc, FileNotFoundError):
+        longest = max(len(str(path or "")) for path in (exc.filename, exc.filename2))
+        if os.name == "nt" and longest >= _WINDOWS_PATH_LIMIT:
+            return "Not found, or its path is too long for this Windows configuration"
         return "No longer exists"
     return exc.strerror or "Unknown filesystem error"
 

@@ -7,19 +7,24 @@ reads or writes a real user profile or a real user folder.
 from __future__ import annotations
 
 import os
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 from smart_file_organizer.config import (
+    DATABASE_FILE_NAME,
     DEFAULT_EXCLUDED_FOLDERS,
     DEFAULT_EXCLUDED_PATTERNS,
+    SETTINGS_FILE_NAME,
+    load_settings,
 )
 from smart_file_organizer.core.classifier import Classifier
 from smart_file_organizer.core.history import HistoryRepository
 from smart_file_organizer.core.models import ScanOptions
-from smart_file_organizer.database.db import Database
+from smart_file_organizer.database.db import Database, open_database
+from smart_file_organizer.ui.context import AppContext
 from smart_file_organizer.utils.paths import DATA_DIR_ENV_VAR
 
 FIXED_MTIME = 1_700_000_000  # deterministic timestamps for synthetic files
@@ -30,6 +35,15 @@ def isolated_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     data_dir = tmp_path / "appdata"
     monkeypatch.setenv(DATA_DIR_ENV_VAR, str(data_dir))
     return data_dir
+
+
+@pytest.fixture(autouse=True)
+def record_checklist_item(request: pytest.FixtureRequest, record_property) -> None:
+    """Carry the checklist section and wording into the report that a recorded run is built from."""
+    if marker := request.node.get_closest_marker("checklist"):
+        section, check = marker.args
+        record_property("checklist_section", section)
+        record_property("checklist_check", check)
 
 
 @pytest.fixture
@@ -101,3 +115,60 @@ def symlinks_supported(directory: Path) -> bool:
 
 def is_root_user() -> bool:
     return hasattr(os, "geteuid") and os.geteuid() == 0
+
+
+@pytest.fixture
+def app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """The real window with a scratch profile. Confirmations are accepted and kept in ``app.questions``."""
+    from .test_startup_smoke import REQUIRE_GUI, require_desktop
+
+    require_desktop()
+    if not REQUIRE_GUI:
+        pytest.importorskip("customtkinter")
+    from smart_file_organizer.ui.app_window import App
+    from smart_file_organizer.ui.components import dialogs
+
+    questions: list[str] = []
+
+    def confirm(_parent, _title, message: str) -> bool:
+        questions.append(message)
+        return True
+
+    def unexpected(_parent, title: str, message: str) -> None:
+        raise AssertionError(f"Unexpected dialog: {title}: {message}")
+
+    monkeypatch.setattr(dialogs, "confirm", confirm)
+    monkeypatch.setattr(dialogs, "error", unexpected)
+    monkeypatch.setattr(dialogs, "info", unexpected)
+    data_dir = tmp_path / "appdata"
+    data_dir.mkdir()
+    settings_path = data_dir / SETTINGS_FILE_NAME
+    database, _ = open_database(data_dir / DATABASE_FILE_NAME)
+    window = None
+    try:
+        window = App(
+            AppContext(
+                settings=load_settings(settings_path),
+                settings_path=settings_path,
+                data_dir=data_dir,
+                database=database,
+                history=HistoryRepository(database),
+                log_path=data_dir / "app.log",
+            )
+        )
+        window.questions = questions
+        window.update()
+        yield window
+    finally:
+        if window is not None:
+            window.on_close()
+        database.close()
+
+
+def wait_until_idle(app) -> None:
+    deadline = time.monotonic() + 30
+    while app.runner.any_busy():
+        assert time.monotonic() < deadline, "the background task did not finish"
+        app.update()
+        time.sleep(0.01)
+    app.update()

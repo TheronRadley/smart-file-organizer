@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import customtkinter as ctk
@@ -515,7 +516,10 @@ class OrganizePage(BasePage):
             if scan.cancelled:
                 self._banner.show("The last scan was cancelled, so these results are incomplete.")
             elif scan.issues:
-                self._banner.show(f"{len(scan.issues)} item(s) could not be read and were skipped.")
+                lines = [f"• {Path(issue.path).name}: {issue.message}" for issue in scan.issues[:3]]
+                if len(scan.issues) > len(lines):
+                    lines.append(f"…and {len(scan.issues) - len(lines):,} more.")
+                self._banner.show(f"{len(scan.issues):,} item(s) were skipped:\n" + "\n".join(lines))
             else:
                 self._banner.hide()
             self._apply_filters()

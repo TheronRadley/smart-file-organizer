@@ -480,6 +480,7 @@ def _kill_midway(root: Path, database: Path, mode: str, reached) -> bool:
     return killed
 
 
+@pytest.mark.checklist("2", "A killed process loses no file; the batch, then its undo, resumes to completion")
 @pytest.mark.parametrize("stop_after", [1, 40, 150])
 def test_killed_process_loses_no_file_and_resumes_to_completion(tmp_path: Path, workspace: Path, stop_after) -> None:
     total = 300
