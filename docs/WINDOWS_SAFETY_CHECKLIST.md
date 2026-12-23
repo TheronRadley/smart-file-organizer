@@ -37,7 +37,7 @@ The record is written to `checklist-record.md`. All tests use scratch folders an
 
 ### Latest record
 
-23 December 2026, app version `0.1.0.dev0`, commit `e5efdfe`:
+23 December 2026, app version `0.1.0.dev0`, commit `7c34308`:
 
 | Windows | Build | Processor | Result |
 | --- | --- | --- | --- |
@@ -45,9 +45,8 @@ The record is written to `checklist-record.md`. All tests use scratch folders an
 | Windows Server 2025 24H2 | 26100.34034 | x64 | All 23 checks passed |
 | Windows Server 2022 21H2 | 20348.6019 | x64 | All 23 checks passed |
 
-The first automated run, on the same day, failed on all three. It found that Undo was always refused on
-FAT32 and exFAT, that a background thread could wait for the window forever, and that the reason
-given for a file in use was wrong when content verification was on. All three are fixed; see the
+Earlier runs that day failed. They showed that Undo was always refused on FAT32 and exFAT, and that the
+window could freeze for good while a background thread waited for it. Both are fixed; see the
 [changelog](../CHANGELOG.md).
 
 The manual part below has not been done yet.

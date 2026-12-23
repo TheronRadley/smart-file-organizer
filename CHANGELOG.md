@@ -27,8 +27,8 @@ aims to follow [Semantic Versioning](https://semver.org/) once it has its first 
   file a new ID there when it moves. The app now records the new ID.
 - Files whose names Windows rewrites (a dot or a space at the end, or reserved names such as `CON.txt`) are
   reported and left alone. An operation on such a name could have acted on a different file.
-- A file in use by another program is reported as in use instead of "Access denied", and a path beyond
-  the Windows length limit is reported as too long.
+- A file in use by another program is no longer reported as just "Access denied", and the message for a
+  path beyond the Windows length limit says that it may be too long.
 - The window can no longer freeze when Python cleans up discarded window objects on a background thread.
 - A batch that stopped halfway through an undo now counts as partly undone after a restart.
 
