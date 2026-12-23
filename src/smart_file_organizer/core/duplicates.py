@@ -8,7 +8,6 @@ Duplicates are reported only; nothing is deleted.
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import os
 import stat
@@ -19,6 +18,7 @@ from pathlib import Path
 from threading import Event
 
 from smart_file_organizer.core.fileops import open_read_no_follow
+from smart_file_organizer.core.hashing import HashCancelled, digest_stream
 from smart_file_organizer.core.models import FileEntry, ScanIssue, ScanOptions
 from smart_file_organizer.core.scanner import (
     describe_os_error,
@@ -29,7 +29,6 @@ from smart_file_organizer.core.scanner import (
 logger = logging.getLogger(__name__)
 
 PARTIAL_HASH_BYTES = 64 * 1024
-READ_CHUNK_BYTES = 1024 * 1024
 ProgressCallback = Callable[[int, int], None]
 
 
@@ -117,7 +116,7 @@ def find_duplicates(
                 break
             try:
                 digest = _hash_or_none(entry, PARTIAL_HASH_BYTES, issues, cancel_event)
-            except _HashCancelled:
+            except HashCancelled:
                 cancelled = True
                 break
             examined += 1
@@ -142,7 +141,7 @@ def find_duplicates(
                         digest = _hash_or_none(entry, PARTIAL_HASH_BYTES, issues, cancel_event)
                     else:
                         digest = _hash_or_none(entry, None, issues, cancel_event)
-                except _HashCancelled:
+                except HashCancelled:
                     cancelled = True
                     break
                 if digest is None:
@@ -173,17 +172,13 @@ def find_duplicates(
     )
 
 
-class _HashCancelled(Exception):
-    """Cancellation arrived while a large file was being hashed."""
-
-
 def _hash_or_none(
     entry: FileEntry, limit: int | None, issues: list[ScanIssue], cancel_event: Event | None = None
 ) -> str | None:
     """Hash a file, recording (rather than raising) problems. Returns None when excluded."""
     try:
         return hash_file(entry, limit, cancel_event=cancel_event)
-    except _HashCancelled:
+    except HashCancelled:
         raise
     except _ChangedDuringScan:
         issues.append(ScanIssue(str(entry.path), "Changed while being compared; excluded"))
@@ -207,24 +202,11 @@ def hash_file(entry: FileEntry, limit: int | None = None, *, cancel_event: Event
     with handle:
         if not stat.S_ISREG(stats.st_mode) or not _matches_scan(stats, entry):
             raise _ChangedDuringScan()
-        digest = hashlib.sha256()
-        remaining = limit
-        while remaining is None or remaining > 0:
-            if cancel_event is not None and cancel_event.is_set():
-                # Checked per chunk, not per file, so a multi-gigabyte file on a
-                # slow disk cannot delay cancellation until it finishes.
-                raise _HashCancelled()
-            request = READ_CHUNK_BYTES if remaining is None else min(READ_CHUNK_BYTES, remaining)
-            chunk = handle.read(request)
-            if not chunk:
-                break
-            digest.update(chunk)
-            if remaining is not None:
-                remaining -= len(chunk)
+        digest = digest_stream(handle, limit, cancel_event=cancel_event)
         after = os.fstat(handle.fileno())
     if not _matches_scan(after, entry):
         raise _ChangedDuringScan()
-    return digest.hexdigest()
+    return digest
 
 
 def _matches_scan(stats: os.stat_result, entry: FileEntry) -> bool:

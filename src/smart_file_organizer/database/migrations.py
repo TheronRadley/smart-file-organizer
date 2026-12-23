@@ -64,6 +64,30 @@ MIGRATIONS: tuple[tuple[int, tuple[str, ...]], ...] = (
             "CREATE INDEX idx_operations_undo_status ON operations(undo_status)",
         ),
     ),
+    (
+        3,
+        (
+            # Approved moves that have not been started. A row leaves this table in the
+            # same transaction that journals the attempt, so a crash can never lose or
+            # duplicate a file between the two.
+            """
+            CREATE TABLE planned_moves (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                batch_id TEXT NOT NULL REFERENCES batches(id) ON DELETE CASCADE,
+                source_path TEXT NOT NULL,
+                destination_path TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                modified_ns INTEGER NOT NULL,
+                file_id TEXT
+            )
+            """,
+            "CREATE INDEX idx_planned_moves_batch ON planned_moves(batch_id)",
+            "ALTER TABLE operations ADD COLUMN content_hash TEXT",
+            "ALTER TABLE operations ADD COLUMN content_verified INTEGER",
+            # FAT32 and exFAT give a file a new ID when it moves; Undo needs the new one.
+            "ALTER TABLE operations ADD COLUMN moved_file_id TEXT",
+        ),
+    ),
 )
 
 SCHEMA_VERSION = MIGRATIONS[-1][0]

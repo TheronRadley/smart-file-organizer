@@ -145,6 +145,7 @@ def test_source_launcher_runs_the_desktop_round_trip(tmp_path: Path) -> None:
     assert (profile / "smoke-ok.txt").read_text(encoding="utf-8").strip() == "passed"
 
 
+@pytest.mark.checklist("7", "Declining to replace an existing report leaves it unchanged")
 def test_save_report_asks_about_the_chosen_file_before_writing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     require_desktop()
     from smart_file_organizer.core.export import Export

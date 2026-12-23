@@ -46,3 +46,7 @@ desktop.ini
 # CI artifacts
 pytest-output.txt
 failure-details.md
+
+# Checklist records written by scripts/windows_checklist.py
+/checklist*.md
+build-output.txt

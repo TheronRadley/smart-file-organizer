@@ -7,6 +7,7 @@ touched from worker threads.
 
 from __future__ import annotations
 
+import gc
 import logging
 import queue
 import sqlite3
@@ -24,6 +25,7 @@ logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
 POLL_INTERVAL_MS = 40
+COLLECT_INTERVAL_MS = 1000
 GENERIC_ERROR = "Something unexpected went wrong. The details were written to the application log."
 
 
@@ -55,6 +57,34 @@ def user_message(exc: BaseException) -> str:
     if isinstance(exc, sqlite3.Error):
         return "The history database could not be updated. Check the log for details."
     return GENERIC_ERROR
+
+
+class MainThreadCollector:
+    """Keeps Python's cyclic garbage collector on the Tk thread while a window exists.
+
+    By default a collection runs on whichever thread happens to trigger it. Discarded
+    fonts, variables and images call Tcl when they are finalized, and Tcl makes any
+    other thread wait for the Tk loop. A worker that holds a lock the window needs
+    would then freeze both for good.
+    """
+
+    def __init__(self, widget: Any) -> None:
+        self._widget = widget
+        gc.disable()
+        widget.after(COLLECT_INTERVAL_MS, self._collect)
+
+    def _collect(self) -> None:
+        # The oldest generation that is due, as the automatic collector would choose.
+        for generation in (2, 1, 0):
+            if gc.get_count()[generation] > gc.get_threshold()[generation]:
+                gc.collect(generation)
+                break
+        self._widget.after(COLLECT_INTERVAL_MS, self._collect)
+
+    @staticmethod
+    def stop() -> None:
+        """Call once the window is gone and every worker has exited."""
+        gc.enable()
 
 
 class TaskRunner:

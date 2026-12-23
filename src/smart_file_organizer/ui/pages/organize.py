@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import customtkinter as ctk
@@ -426,11 +427,13 @@ class OrganizePage(BasePage):
             dialogs.info(self, "Nothing selected", "Select at least one ready file in the table.")
             return
         size = format_size(sum(op.size for op in selected))
+        verify = self.ctx.settings.verify_content
         if not dialogs.confirm(
             self,
             "Apply organization",
             f"Move {len(selected):,} file(s) ({size}) into their folders under\n{plan.root}?\n\n"
-            "Check History for recorded moves, undo and recovery.",
+            + ("File contents will be verified, so this takes longer.\n\n" if verify else "")
+            + "Check History for recorded moves, undo and recovery.",
         ):
             return
         indices = [op.index for op in selected]
@@ -443,6 +446,7 @@ class OrganizePage(BasePage):
                 selected=indices,
                 cancel_event=task.cancel_event,
                 progress=lambda done, total: task.report(f"Moving {done:,} of {total:,}…"),
+                verify_content=verify,
             )
 
         def success(outcome: BatchOutcome) -> None:
@@ -459,8 +463,12 @@ class OrganizePage(BasePage):
                 f"{prefix}: {outcome.success_count} moved, "
                 f"{outcome.skipped_count} skipped, {outcome.failed_count} failed."
             )
-            self._show_outcome(plan, outcome, headline)
+            if outcome.content_mismatches:
+                headline += f" {outcome.content_mismatches} changed during the move; see the log below."
             if outcome.needs_recovery or outcome.cancelled or outcome.failed_count:
+                headline += " Use Resume batch… in History to continue it."
+            self._show_outcome(plan, outcome, headline)
+            if outcome.needs_recovery or outcome.cancelled or outcome.failed_count or outcome.content_mismatches:
                 self._banner.show(headline, color=theme.WARNING)
             self.ctx.last_plan = None
             if outcome.success_count and self.ctx.last_scan is not None:
@@ -484,7 +492,7 @@ class OrganizePage(BasePage):
         if outcome.batch_id:
             lines.append(f"Batch ID: {outcome.batch_id} (see History to review or undo)")
         for item in outcome.outcomes:
-            if item.status in (STATUS_FAILED, STATUS_SKIPPED) or not item.history_recorded:
+            if item.reason or item.status in (STATUS_FAILED, STATUS_SKIPPED) or not item.history_recorded:
                 lines.append(f"  {item.status.upper()}: {item.source} - {item.reason}")
         self._log.configure(state="normal")
         self._log.delete("1.0", "end")
@@ -508,7 +516,10 @@ class OrganizePage(BasePage):
             if scan.cancelled:
                 self._banner.show("The last scan was cancelled, so these results are incomplete.")
             elif scan.issues:
-                self._banner.show(f"{len(scan.issues)} item(s) could not be read and were skipped.")
+                lines = [f"• {Path(issue.path).name}: {issue.message}" for issue in scan.issues[:3]]
+                if len(scan.issues) > len(lines):
+                    lines.append(f"…and {len(scan.issues) - len(lines):,} more.")
+                self._banner.show(f"{len(scan.issues):,} item(s) were skipped:\n" + "\n".join(lines))
             else:
                 self._banner.hide()
             self._apply_filters()

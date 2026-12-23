@@ -23,7 +23,8 @@ from smart_file_organizer.core.boundary import (
     writable_parts,
 )
 from smart_file_organizer.core.cancellation import Cancellation
-from smart_file_organizer.core.fileops import MoveCancelled, move_no_overwrite
+from smart_file_organizer.core.fileops import MoveCancelled, SourceChangedError, move_no_overwrite
+from smart_file_organizer.core.hashing import HashCancelled, hash_file_at
 from smart_file_organizer.core.history import HistoryRepository
 from smart_file_organizer.core.models import (
     BATCH_ORGANIZE,
@@ -99,8 +100,19 @@ class UndoResult:
         return self.failed == 0 and self.skipped == 0 and not self.needs_recovery
 
 
-def preview_undo(batch_id: str, history: HistoryRepository) -> UndoPreview:
-    """Check every outstanding move of a batch without changing anything."""
+def preview_undo(
+    batch_id: str,
+    history: HistoryRepository,
+    *,
+    verify_content: bool = False,
+    cancel_event: Cancellation | None = None,
+) -> UndoPreview:
+    """Check every outstanding move of a batch without changing anything.
+
+    ``verify_content`` also compares files with any SHA-256 recorded when they were
+    moved. That reads every byte, so it belongs on a worker thread; :func:`undo_batch`
+    always does it before restoring anything.
+    """
     batch = history.get_batch(batch_id)
     if batch is None:
         raise UndoError("That batch no longer exists in history.")
@@ -122,11 +134,14 @@ def preview_undo(batch_id: str, history: HistoryRepository) -> UndoPreview:
     moves = [
         op for op in operations if op.op_type == OP_MOVE and op.status == STATUS_SUCCESS and op.undo_status != UNDO_DONE
     ]
-    items = tuple(_check_move(op, root, root_id) for op in reversed(moves))
+    items = tuple(
+        _check_move(op, root, root_id, verify_content=verify_content, cancel_event=cancel_event)
+        for op in reversed(moves)
+    )
     folders = tuple(
         op
         for op in reversed(operations)
-        if op.op_type == OP_CREATE_FOLDER and op.status == STATUS_SUCCESS and op.undo_status is None
+        if op.op_type == OP_CREATE_FOLDER and op.status == STATUS_SUCCESS and op.undo_status in (None, UNDO_KEPT)
     )
     notes: list[str] = []
     if not items:
@@ -139,7 +154,14 @@ def preview_undo(batch_id: str, history: HistoryRepository) -> UndoPreview:
     return UndoPreview(batch=batch, items=items, folders_to_remove=folders, notes=tuple(notes), root_identity=root_id)
 
 
-def _check_move(operation: OperationRecord, root: Path, root_id: str) -> UndoItem:
+def _check_move(
+    operation: OperationRecord,
+    root: Path,
+    root_id: str,
+    *,
+    verify_content: bool = False,
+    cancel_event: Cancellation | None = None,
+) -> UndoItem:
     original = Path(operation.source_path or "")
     current = Path(operation.destination_path or "")
 
@@ -169,7 +191,7 @@ def _check_move(operation: OperationRecord, root: Path, root_id: str) -> UndoIte
         return blocked("The file was modified after it was organized")
     if operation.modified_ns is not None and stats.st_mtime_ns != operation.modified_ns:
         return blocked("The file was modified after it was organized")
-    if operation.file_id is not None and file_identity(stats, current) != operation.file_id:
+    if operation.file_id is not None and file_identity(stats, current) != operation.organized_file_id:
         return blocked("The organized location now holds a different file")
     if os.path.lexists(original):
         return blocked("The original location is occupied by another file")
@@ -182,6 +204,15 @@ def _check_move(operation: OperationRecord, root: Path, root_id: str) -> UndoIte
         original_parent_id = None  # Safely recreated only inside the validated root.
     except OSError as exc:
         return blocked(f"Original folder could not be verified: {describe_os_error(exc)}")
+    if verify_content and operation.content_hash is not None:
+        try:
+            matches = hash_file_at(current, cancel_event=cancel_event) == operation.content_hash
+        except SourceChangedError as exc:
+            return blocked(describe_os_error(exc))
+        except OSError as exc:
+            return blocked(f"The file's content could not be checked: {describe_os_error(exc)}")
+        if not matches:
+            return blocked("The file's content no longer matches the SHA-256 recorded when it was moved")
     return UndoItem(
         operation,
         original,
@@ -198,6 +229,8 @@ def undo_batch(batch_id: str, history: HistoryRepository, *, cancel_event: Cance
     Individual moves are re-checked just before they run, so a file changed
     during the undo is reported instead of being overwritten. The batch root
     is locked against concurrent organize/watch operations for the duration.
+    Moves of the batch that were never started are dropped: reversing a batch
+    and later resuming it would contradict each other.
     """
     batch = history.get_batch(batch_id)
     if batch is None:
@@ -206,14 +239,26 @@ def undo_batch(batch_id: str, history: HistoryRepository, *, cancel_event: Cance
     with operation_lock(preview_root) as acquired:
         if not acquired:
             raise UndoError("Another file operation is already running for this folder; undo changed nothing.")
-        return _undo_batch_locked(batch_id, history, cancel_event=cancel_event)
+        return undo_batch_locked(batch_id, history, cancel_event=cancel_event)
 
 
-def _undo_batch_locked(
-    batch_id: str, history: HistoryRepository, *, cancel_event: Cancellation | None = None
+def undo_batch_locked(
+    batch_id: str,
+    history: HistoryRepository,
+    *,
+    cancel_event: Cancellation | None = None,
+    finish_only: bool = False,
 ) -> UndoResult:
-    preview = preview_undo(batch_id, history)
-    if not preview.items:
+    """:func:`undo_batch` for a caller that already holds the folder's operation lock.
+
+    ``finish_only`` allows a batch whose files were all restored before a crash to
+    complete the remaining steps: removing its empty folders and closing the record.
+    """
+    try:
+        preview = preview_undo(batch_id, history, verify_content=True, cancel_event=cancel_event)
+    except HashCancelled:
+        raise UndoError("Undo was cancelled while checking file contents. No files were changed.") from None
+    if not preview.items and not finish_only:
         raise UndoError(preview.notes[0])
     if preview.blocked:
         reasons = "; ".join(f"{item.current.name}: {item.reason}" for item in preview.blocked[:5])
@@ -242,6 +287,7 @@ def _undo_batch_locked(
             continue
         try:
             history.set_undo_result(item.operation.id, UNDO_PENDING)
+            history.discard_planned(batch_id)  # Only once something is really being reversed.
         except Exception:
             failed += 1
             logger.exception("Could not record undo intent for %s", item.current.name)
@@ -257,7 +303,7 @@ def _undo_batch_locked(
             move_no_overwrite(
                 item.current,
                 item.original,
-                expected_identity=item.operation.file_id,
+                expected_identity=item.operation.organized_file_id,
                 expected_size=item.operation.size_bytes,
                 expected_modified_ns=item.operation.modified_ns,
                 root=root,
@@ -301,7 +347,10 @@ def _undo_batch_locked(
         remaining = _remaining_moves(batch_id, history)
         unresolved |= any(op.status in (STATUS_PENDING, STATUS_INTERRUPTED) for op in remaining)
         if failed == 0 and skipped == 0 and not remaining and not unresolved:
-            history.set_batch_status(batch_id, "undone", f"Reversed {restored} move(s)")
+            total = sum(
+                op.undo_status == UNDO_DONE and op.op_type == OP_MOVE for op in history.list_operations(batch_id)
+            )
+            history.set_batch_status(batch_id, "undone", f"Reversed {total} move(s)")
         else:
             next_step = "Check Recovery guidance." if unresolved else "Run Undo again after fixing the cause."
             history.set_batch_status(

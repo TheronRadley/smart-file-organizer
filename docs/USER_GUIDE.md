@@ -5,9 +5,16 @@ safety rules, read [SAFETY.md](SAFETY.md).
 
 ## Starting the app
 
-- **Installed build:** run `SmartFileOrganizer.exe` (see the README for how to build it yourself).
+- **Installer:** run `SmartFileOrganizer-<version>-setup.exe`, then start the app from the Start menu.
+  It installs for your user account without administrator rights; the first window also offers to
+  install for all users. Close the app before updating or uninstalling: the installer waits for
+  that instead of interrupting a move.
+- **Portable build:** unpack the ZIP and run `SmartFileOrganizer.exe`.
 - **From source:** `python app.py`, from the project folder, inside your virtual environment.
   See [Quick start](../README.md#quick-start) for Python and Tcl/Tk prerequisites.
+
+Uninstalling keeps your settings and history, because the history is the only record that can undo
+past moves. To remove them too, delete `%APPDATA%\SmartFileOrganizer` afterwards.
 
 The sidebar lists the pages: Dashboard, Organize Files, Duplicate Finder, Large Files, Automation,
 History, Settings and About. The app opens in the dark theme unless you change it in Settings.
@@ -52,12 +59,17 @@ page is sample data.
 program takes a name after you have previewed it, rebuild the preview before applying that move.
 
 **Partial batches.** If some moves fail, the batch finishes as *partial*. The files that succeeded
-stay moved, and the failures explain why. You can fix the cause (for example, close the program
-that has the file open) and organize again from a fresh scan.
+stay moved, and the failures explain why. Fix the cause (for example, close the program that has the
+file open), then use **Resume batch…** in *History* or organize again from a fresh scan.
 
 **Cancelling.** Press **Cancel apply** on **Preview & apply**. The current file operation can finish;
 files already moved stay moved. The batch is recorded as *cancelled* unless there is an unresolved
-outcome that needs recovery.
+outcome that needs recovery. **Resume batch…** in *History* continues it later.
+
+**Checking contents.** With **Verify file contents when moving (SHA-256)** turned on in Settings, the app
+reads each file before and after its move and compares the two. A difference means that another program
+changed the file, or the drive returned other data. The move stays in place, and the file is reported
+here and in History. Verification makes moves slower, because every file is read twice.
 
 ## Duplicate Finder
 
@@ -112,17 +124,32 @@ The activity log on the page lists what the watcher did during this session.
 
 Every real organize operation is listed as a batch, with its status (*completed*, *partial*,
 *cancelled*, *interrupted* or *undone*). Select a batch to see each operation with its
-source, destination and **Error / reason**. Dry runs are not recorded.
+source, destination, content check and **Error / reason**. Approved files that were never started are
+listed as *Not started*. Dry runs are not recorded.
 
-- **Undo selected batch…** reverses a batch. Undo is guarded:
+- **Resume batch…** finishes a batch that a crash, a cancellation or a failed move left incomplete. It
+  first shows what it will do with each file:
+  - Approved files that were not moved yet are moved, after the same checks as the first time.
+  - A move that happened but wasn't recorded is recorded, so Undo can reverse it.
+  - A file that changed since your approval, or whose destination is now occupied, is skipped. Scan again
+    to organize it.
+  - A file whose location is uncertain is left alone and listed.
+
+  If the batch was being undone, Resume finishes the undo. If its folder is missing, for example because
+  a USB stick is unplugged, Resume changes nothing. Batches made by Automation keep no waiting list:
+  monitoring picks up the remaining files itself.
+- **Undo batch…** reverses a batch. Undo is guarded:
   - It checks the recorded files it would move back. If any fails preflight because it was edited,
     renamed, moved or deleted, or its original location is occupied, **Undo is refused** and the
     page lists the reasons. No files are changed when preflight fails.
+  - If the files were verified when they were moved, Undo compares their contents again.
+  - Undoing an incomplete batch also drops its waiting files, so it can't be resumed afterwards.
   - Undo can be partial if a file changes after preflight or you close the app while it runs. It
     removes only empty folders it can verify this batch created.
 - **Recovery guidance…** shows unresolved moves and restores, even if a batch was previously
   marked completed. For each recorded path it says whether the file is verified, missing, or
-  unverified. If a move wasn't recorded, Undo cannot reverse it. If either path is uncertain,
+  unverified. If a move wasn't recorded, Undo cannot reverse it until **Resume batch…** has recorded
+  it. If either path is uncertain,
   check both before retrying or deleting anything. See [Safety](SAFETY.md#if-something-goes-wrong).
 - **Export history…** writes every recorded batch and operation to a CSV or JSON file you choose.
   CSV is written as UTF-8 with a byte order mark so spreadsheet applications read non-ASCII paths.
@@ -138,6 +165,7 @@ source, destination and **Error / reason**. Dry runs are not recorded.
 - **Collision rule:** rename (default) or skip.
 - **Organize by:** type, extension or date.
 - **Include subfolders by default**.
+- **Verify file contents when moving (SHA-256):** off by default. See [Organize Files](#organize-files).
 - **Excluded folders and patterns**, one per line. Empty lists fall back to the defaults.
 - **Category folders:** the destination name for each category.
 - **Disabled categories:** categories that are never moved.
@@ -167,6 +195,8 @@ one is started. Your files are not affected.
 
 ## Troubleshooting
 
+- **A file is reported because of its name**: Windows cannot reliably open names that end in a dot or a
+  space, or reserved names such as `CON.txt`. They are left where they are; rename them first.
 - **"Undo refused"**: read the reasons and check both paths before changing anything. Use
   **Recovery guidance…** if the app could not record a move or restore outcome.
 - **Preview looks out of date**: scan again. A preview is a snapshot, and every move is re-checked before it runs.

@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 # Basic package details shown by Python package tools.
 [project]
 name = "smart-file-organizer"
-version = "0.1.0.dev0"
+dynamic = ["version"]
 description = "Safe, previewable file organization, duplicate detection and undo for the desktop."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -42,6 +42,10 @@ smart-file-organizer = "smart_file_organizer.main:main"
 Repository = "https://github.com/TheronRadley/smart-file-organizer"
 Issues = "https://github.com/TheronRadley/smart-file-organizer/issues"
 
+# The version is defined once, in the package itself.
+[tool.setuptools.dynamic]
+version = { attr = "smart_file_organizer.__version__" }
+
 # Look for the Python package inside the source folder.
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -50,7 +54,11 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
-addopts = "-ra --strict-markers"
+# Capturing at file-descriptor level makes Tk fail at random on Windows (python/cpython#161620).
+addopts = "-ra --strict-markers --capture=sys"
+markers = [
+    "checklist(section, check): covers an item of docs/WINDOWS_SAFETY_CHECKLIST.md; the outcome is written to the run record",
+]
 
 # Settings for the tool that checks and formats Python code.
 [tool.ruff]

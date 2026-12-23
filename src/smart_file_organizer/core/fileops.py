@@ -19,7 +19,7 @@ from typing import IO
 
 from smart_file_organizer.core.boundary import BoundDirectory, bound_directory, is_reparse_entry, writable_parts
 from smart_file_organizer.core.cancellation import Cancellation
-from smart_file_organizer.core.scanner import file_identity
+from smart_file_organizer.core.scanner import file_identity, file_ids_follow_location
 
 UNSUPPORTED_MOVE = "Safe atomic no-overwrite move is not supported on this filesystem; neither file was changed"
 _UNSUPPORTED_RENAME = frozenset({errno.ENOSYS, errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP})
@@ -70,11 +70,12 @@ def move_no_overwrite(
     source_parent_identity: str | None = None,
     destination_parent_identity: str | None = None,
     cancel_event: Cancellation | None = None,
-) -> None:
+) -> str | None:
     """Move one validated file, without ever clobbering the destination.
 
     Organization and Undo supply their approved root and full file signature.
     The native operation is a single same-filesystem rename, not copy/delete.
+    Returns the file's new ID where moving it changed that (FAT32 and exFAT), else None.
     """
     source, destination = source.absolute(), destination.absolute()
     if root is None:
@@ -97,10 +98,9 @@ def move_no_overwrite(
         stats = source_dir.stat_entry(source.name)
         if not stat.S_ISREG(stats.st_mode) or is_reparse_entry(stats):
             raise SourceChangedError("Source is not a regular file; refusing to follow a link", source)
-        if expected_identity is not None:
-            identity = file_identity(stats, source if os.name == "nt" else None)
-            if identity != expected_identity:
-                raise SourceChangedError("Source is no longer the approved file", source)
+        identity = file_identity(stats, source)
+        if expected_identity is not None and identity != expected_identity:
+            raise SourceChangedError("Source is no longer the approved file", source)
         if (expected_size is not None and stats.st_size != expected_size) or (
             expected_modified_ns is not None and stats.st_mtime_ns != expected_modified_ns
         ):
@@ -110,6 +110,23 @@ def move_no_overwrite(
         if cancel_event is not None and cancel_event.is_set():
             raise MoveCancelled(source)
         _rename_no_replace(source_dir, source.name, destination_dir, destination.name)
+        return _changed_identity(destination_dir, destination.name, stats, identity)
+
+
+def _changed_identity(directory: BoundDirectory, name: str, before: os.stat_result, old: str | None) -> str | None:
+    """The new ID of the file just moved to ``name``. The move is final, so this never raises.
+
+    Where IDs survive a move, a different one means another program replaced the file
+    already. That ID must not be adopted: Undo would then move a stranger's file.
+    """
+    path = directory.path / name
+    try:
+        after = directory.stat_entry(name)
+        new = file_identity(after, path)
+    except OSError:
+        return None
+    unchanged = (after.st_size, after.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+    return new if new != old and unchanged and file_ids_follow_location(path) else None
 
 
 @lru_cache(maxsize=1)

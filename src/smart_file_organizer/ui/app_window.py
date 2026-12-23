@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import sys
+from pathlib import Path
 from typing import Any
 
 import customtkinter as ctk
@@ -12,7 +14,7 @@ from smart_file_organizer.core.scanner import scan_folder
 from smart_file_organizer.ui import theme
 from smart_file_organizer.ui.components import dialogs
 from smart_file_organizer.ui.components.sidebar import Sidebar
-from smart_file_organizer.ui.components.tasks import TaskContext, TaskRunner
+from smart_file_organizer.ui.components.tasks import MainThreadCollector, TaskContext, TaskRunner
 from smart_file_organizer.ui.context import AppContext
 
 logger = logging.getLogger(__name__)
@@ -30,6 +32,13 @@ NAV_ITEMS: tuple[tuple[str, str], ...] = (
 )
 
 
+def icon_file() -> Path | None:
+    """The window icon: next to the packaged libraries, or in a source checkout."""
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[3]))
+    icon = base / "assets" / "app.ico"
+    return icon if icon.is_file() else None
+
+
 class App(ctk.CTk):
     """Top-level window. Pages are created once and shown or hidden."""
 
@@ -37,11 +46,14 @@ class App(ctk.CTk):
         super().__init__()
         self.ctx = context
         self.title("Smart File Organizer")
+        if sys.platform == "win32" and (icon := icon_file()):
+            self.iconbitmap(default=str(icon))
         self.geometry("1240x820")
         self.minsize(1040, 700)
         theme.configure_appearance(context.settings.theme)
         self.configure(fg_color=theme.BG)
         self._closing = False
+        self._collector = MainThreadCollector(self)
         self.runner = TaskRunner(self, worker_cleanup=context.database.close_thread_connection)
 
         self.grid_columnconfigure(1, weight=1)
@@ -212,3 +224,7 @@ class App(ctk.CTk):
             return
         logger.info("Application closing")
         self.destroy()
+
+    def destroy(self) -> None:
+        super().destroy()
+        self._collector.stop()

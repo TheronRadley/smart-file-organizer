@@ -11,13 +11,14 @@ from smart_file_organizer.ui.pages.base import BasePage, muted_label
 
 PRIVACY = (
     "Smart File Organizer works entirely on this computer. It makes no network connections, sends no telemetry, "
-    "uploads nothing and never reads file contents for classification. Settings and history are stored only in "
-    "your user data folder."
+    "uploads nothing and never reads file contents for classification. Contents are read only to compare "
+    "duplicates and, if you turn it on, to verify moves. Settings and history are stored only in your user "
+    "data folder."
 )
 LIMITS = (
     "• Classification uses file extensions only; a misnamed file is organized by its extension.\n"
     "• Moves are applied one file at a time. The filesystem offers no multi-file transaction, so a batch can "
-    "end partly applied. Check History and Recovery guidance if an outcome wasn't recorded.\n"
+    "end partly applied. Resume batch… in History continues it; Recovery guidance explains what is uncertain.\n"
     "• Undo requires a recorded move, an unchanged file and a free original location.\n"
     "• A volume without safe no-overwrite rename support is not used for moves.\n"
     "• Monitoring polls for changes (default every 5 seconds); it does not run when the app is closed.\n"
@@ -37,7 +38,9 @@ class AboutPage(BasePage):
             info, text=f"Version {__version__}", text_color=theme.TEXT, font=ctk.CTkFont(size=16, weight="bold")
         ).pack(anchor="w", padx=16, pady=(14, 4))
         muted_label(
-            info, "Licensed under the MIT License. See LICENSE in the project repository.", wraplength=900
+            info,
+            "Source-available: free to use, modify and share, never for sale. See LICENSE in the project repository.",
+            wraplength=900,
         ).pack(anchor="w", padx=16, pady=(0, 14))
 
         privacy = Card(body)

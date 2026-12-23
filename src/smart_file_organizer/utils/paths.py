@@ -136,6 +136,20 @@ def is_link_like(path: Path | str) -> bool:
     return bool(is_junction and is_junction(path))
 
 
+def win32_name_problem(name: str) -> str | None:
+    """Why Windows would open something else when asked for ``name``, or None when it is safe.
+
+    Such names can exist (Linux, WSL and network shares create them), but ordinary
+    Windows calls drop trailing dots and spaces and send reserved names to a device.
+    Moving one by path could therefore move its neighbour instead.
+    """
+    if name != name.rstrip(". "):
+        return "Windows ignores the dot or space at the end of this name, so it could be mistaken for another file"
+    if name.split(".")[0].rstrip(" ").upper() in _RESERVED_NAMES:
+        return "This name is reserved by Windows for a device"
+    return None
+
+
 def validate_name(name: str) -> str:
     """Return ``name`` if it is a safe single path component, else raise UnsafePathError."""
     cleaned = name
