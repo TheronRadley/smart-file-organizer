@@ -16,7 +16,7 @@ first, recorded in history, and reversible.
 [![Windows build](https://github.com/TheronRadley/smart-file-organizer/actions/workflows/build-windows.yml/badge.svg)](https://github.com/TheronRadley/smart-file-organizer/actions/workflows/build-windows.yml)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![Platform: Windows](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011-0078D6?logo=windows&logoColor=white)](#requirements)
-[![Version](https://img.shields.io/badge/Version-0.1.0.dev0-6366F1)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-0.1.0-6366F1)](CHANGELOG.md)
 [![License: Source-Available](https://img.shields.io/badge/License-Source--Available%20%C2%B7%20Free%2C%20No%20Sale-A855F7)](LICENSE)
 
 <br>
@@ -33,7 +33,11 @@ Most organizers move first and explain later. This one is built the other way ar
 
 - **Preview before anything moves.** Scan a folder, inspect the exact plan, run a dry run, then apply only the moves you selected.
 - **Built to never overwrite or delete.** Collisions are renamed (`name (2).ext`) or skipped, moves are identity-checked at the moment they run, and anything that cannot be verified fails closed - see [Safety](docs/SAFETY.md) for the exact guarantees and their limits.
-- **Every move can be undone.** Batches are recorded in a local history and reversed only when every file is exactly where it was left; otherwise nothing changes and you are told why.
+- **Every move can be undone - and unfinished batches can be resumed.** Batches are recorded
+  in a local history, reversed only when every file is exactly where it was left, and resumed
+  after an interruption only for files that still match their history record. Optional SHA-256
+  content verification (Settings) records a hash per move so undo and resume can prove a file
+  was not replaced by a lookalike.
 - **Private by design.** Everything runs on your machine. No accounts, no network requests, no telemetry.
 
 ## Features
@@ -44,7 +48,7 @@ Most organizers move first and explain later. This one is built the other way ar
 | **Duplicate Finder** | Groups identical files by size and SHA-256, reports recoverable space, and never deletes anything |
 | **Large Files** | Surfaces the biggest files above a threshold, with honest incomplete-result warnings |
 | **Automation** | Optional folder monitoring - preview-first by default, waits for files to finish copying, stop means stop |
-| **History & Recovery** | Full audit trail, guarded undo, and step-by-step guidance for batches interrupted mid-run |
+| **History & Recovery** | Full audit trail, guarded undo, resumable recovery for interrupted batches, and optional SHA-256 content verification |
 | **Reports** | Export history, scans, and duplicate reports to spreadsheet-safe CSV or JSON |
 
 ## Safety at a glance
@@ -71,14 +75,18 @@ python app.py
 
 <sub>macOS/Linux equivalent: `python3.12 -m venv .venv && source .venv/bin/activate`, then the same `pip install` and `python app.py`. You can also `pip install .` to get the `smart-file-organizer` command.</sub>
 
-## Building the Windows executable
+## Building the Windows executable and installer
 
 ```powershell
 python -m pip install -r requirements-dev.txt
-pyinstaller --noconfirm --clean --windowed --name SmartFileOrganizer --paths src --collect-all customtkinter app.py
+python scripts/build_windows.py
 ```
 
-Output: `dist\SmartFileOrganizer\SmartFileOrganizer.exe` - the same command runs in the **Windows build** GitHub Actions workflow.
+This builds `dist\SmartFileOrganizer\SmartFileOrganizer.exe` with
+PyInstaller and wraps it in `dist\SmartFileOrganizer-Setup-<version>.exe`
+with Inno Setup - the same scripts the **Windows build** and **Release**
+workflows run. Signing a build locally or in CI is covered in
+[RELEASING.md](RELEASING.md).
 
 ## Development
 
@@ -103,7 +111,16 @@ Set `SFO_DATA_DIR` to use a different folder.
 
 ## Status
 
-Early development (`0.1.0.dev0`) - no installer, code signing, or published release yet. The core logic is covered by an automated test suite on Windows, Linux, and macOS runners; the interface is smoke-tested in CI but has not yet had a full visual review, and the manual Windows safety checklist is still to be run. Honest, specific status - no surprises, just like the app.
+Version `0.1.0`: the installer and signed-release pipeline are in place
+(see [RELEASING.md](RELEASING.md)); a release cut from a `v0.1.0` tag requires
+maintainer signing secrets, so unsigned continuous builds stay clearly
+labelled as such in workflow logs. The core logic is covered by an automated
+test suite on Windows, Linux, and macOS runners (including real junction,
+process-kill and crash-recovery tests on Windows CI); most of the manual
+Windows safety checklist is now automated, with FAT32/SMB media checks and
+the packaged-installer desktop walkthrough still tracked in
+[docs/WINDOWS_SAFETY_CHECKLIST.md](docs/WINDOWS_SAFETY_CHECKLIST.md). Honest,
+specific status - no surprises, just like the app.
 
 ## License
 

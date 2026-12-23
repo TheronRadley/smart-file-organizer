@@ -72,6 +72,7 @@ class WatchConfig:
     disabled_categories: frozenset[str] = frozenset()
     interval_seconds: float = 5.0
     stable_seconds: float = 10.0
+    verify_content_hashes: bool = False
 
 
 @dataclass(frozen=True)
@@ -305,6 +306,7 @@ class FolderWatcher:
             selected=[op.index for op in operations],
             cancel_event=cancel,
             kind=BATCH_WATCH,
+            verify_content_hash=self.config.verify_content_hashes,
         )
         results = {result.index: result for result in outcome.outcomes}
         with self._lock:

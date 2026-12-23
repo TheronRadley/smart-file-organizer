@@ -62,6 +62,21 @@ what it does not, and what to do when something goes wrong.
     is refused as a scan root. Because Organize, Duplicate Finder, Large Files, and Automation
     all scan through the same entry point, the refusal applies everywhere - a protected folder
     cannot be organized, watched, or duplicate-scanned. Ordinary user folders are unaffected.
+16. **Unfinished batches can be resumed, never guessed.** History -> *Resume / retry* finishes
+    an interrupted, failed or cancelled batch (or retries a part-finished undo) only for files
+    that still match their history record: same identity, size and timestamp, and the recorded
+    content hash when one exists. A move interrupted after its destination link was created is
+    completed by removing only the original name, after re-verifying both names are the same
+    file; a move that finished unrecorded is reconciled in history without moving anything.
+    A file at both locations as two different files, a changed file, or an occupied destination
+    is left untouched and reported. Resume never overwrites and never deletes a file it did
+    not create.
+17. **Content-hash verification is available (opt-in).** Settings -> *Verify file contents
+    (SHA-256) before and after each move* hashes each file before moving it (the digest is
+    recorded in history and exports) and again at the destination. A mismatch is reported as
+    a failure and the file is left where it is for inspection. Hashes recorded this way are
+    always checked again by undo and resume, even if the setting is later turned off. Hashing
+    reads every byte twice, so it is slower, especially for large files.
 
 ## Limitations
 
@@ -92,9 +107,16 @@ what it does not, and what to do when something goes wrong.
 - **Identity has limits.** Files are identified by device and inode together with size and
   modification time. A replacement that reuses the same inode *and* reproduces the same size
   and timestamp cannot be distinguished from the original by metadata; no check in this (or
-  any) tool can detect that without hashing file contents. Deterministic race tests cover
+  any) tool can detect that without hashing file contents. When a content hash was recorded
+  for the move (guarantee 17), undo and resume do hash and so do detect that replacement.
+  Deterministic race tests cover
   replacements before linking, after linking, and before unlinking, including inode reuse
   with differing size or timestamp.
+- **Content hashing costs time and cannot undo a change it detects after the move.** With
+  verification on, a file that changes under another program between the pre-move hash and the
+  move is caught only by the post-move hash, at which point the failure is reported and the
+  file left at its destination; nothing is automatically moved back. Hashing also cannot help
+  for moves recorded before the setting was enabled (no digest exists to compare against).
 - **Stop and Close are cooperative.** Cancellation is observed between files and between
   hashing chunks. A single filesystem operation already in progress (one file's move, one
   read) may finish; no further files are started afterwards. Closing the window cancels all
@@ -113,7 +135,8 @@ what it does not, and what to do when something goes wrong.
 
 **A batch finished `partial`.** Open *History*, select the batch and read the *Error / reason*
 column. Failed items usually have a cause you can fix (a file open in another program, a
-permission problem). Then either organize the remaining files again from a fresh scan, or
+permission problem). Then either press *Resume / retry* on the batch (it re-verifies each
+remaining file before touching it), organize the remaining files again from a fresh scan, or
 undo the batch.
 
 **Undo says a file was modified, moved or the original location is occupied.** Nothing was
@@ -132,7 +155,10 @@ actually is now and states the safe next step for each one -
 - at neither: another program moved, renamed or deleted it, and you should locate it before
   running anything else.
 
-Operations that had already finished are unaffected. Guidance is also shown automatically
+Operations that had already finished are unaffected. When the safe next step is "finish this move" or "redo this undo",
+*Resume / retry* does it for you under the same checks (guarantee 16); cases that need a human
+judgement - two different files at both locations, changed content - are left exactly as they
+are and listed. Guidance is also shown automatically
 when you select a batch that ended `running`, `interrupted`, `partial` or `cancelled`.
 
 **The history database is damaged.** It is renamed to `history.corrupt-<timestamp>.sqlite3`

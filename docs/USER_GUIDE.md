@@ -118,11 +118,21 @@ source, destination and **Error / reason**. Dry runs are not recorded.
     afterwards, or its original location is now occupied, **undo is refused and nothing is changed**.
     The page lists the reasons.
   - When it runs, it removes folders the batch created, but only if they are empty.
+- **Resume / retry…** finishes what guidance describes, but only where it is provably safe:
+  - a file still at its original location, unchanged, is moved to its recorded destination;
+  - a file at both locations as the *same* file (interrupted mid-move) has only its original
+    name removed;
+  - a file that reached its destination but was never recorded has its history corrected;
+  - two different files at both locations, a changed file, or an occupied destination is left
+    exactly as it is and reported to you.
+  For a batch whose undo stopped partway, Resume retries the guarded undo instead. Nothing is
+  overwritten or deleted by a resume.
 - **Recovery guidance…** is for batches that did not finish cleanly (*interrupted*, *partial*,
   *cancelled*). For each unfinished move it checks where the file actually is and tells you the
   safe next step:
   - at the original location only - the move never happened, nothing was lost;
-  - at the new location only - the move finished but was not recorded, so Undo cannot reverse it;
+  - at the new location only - the move finished but was not recorded; Undo cannot reverse it
+    until Resume reconciles the record;
   - at both - the interrupted move left two copies; both paths are named so you can compare them
     and delete one yourself. **Neither is deleted for you**, because either could be the newer one;
   - at neither - another program moved, renamed or deleted it; find it before running anything else.
@@ -140,6 +150,10 @@ source, destination and **Error / reason**. Dry runs are not recorded.
 - **Collision rule:** rename (default) or skip.
 - **Organize by:** type, extension or date.
 - **Include subfolders by default**.
+- **Verify file contents (SHA-256) before and after each move** (off by default): records a
+  content hash for every move and checks the destination against it. Slower, especially for
+  large files, but undo and resume can then prove a file was not replaced by a lookalike with
+  the same size and timestamps.
 - **Excluded folders and patterns**, one per line. Empty lists fall back to the defaults.
 - **Category folders:** the destination name for each category.
 - **Disabled categories:** categories that are never moved.

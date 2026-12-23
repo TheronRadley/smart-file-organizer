@@ -77,24 +77,54 @@ class HistoryRepository:
         file_id: str | None = None,
         status: str = STATUS_PENDING,
         error: str | None = None,
+        content_sha256: str | None = None,
     ) -> int:
         with self._db.transaction() as connection:
             cursor = connection.execute(
                 "INSERT INTO operations (batch_id, op_type, source_path, destination_path, size_bytes,"
-                " modified_ns, file_id, status, error, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (batch_id, op_type, source, destination, size, modified_ns, file_id, status, error, time.time()),
+                " modified_ns, file_id, status, error, created_at, content_sha256)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    batch_id,
+                    op_type,
+                    source,
+                    destination,
+                    size,
+                    modified_ns,
+                    file_id,
+                    status,
+                    error,
+                    time.time(),
+                    content_sha256,
+                ),
             )
             return int(cursor.lastrowid or 0)
 
     def update_operation(
-        self, operation_id: int, status: str, *, destination: str | None = None, error: str | None = None
+        self,
+        operation_id: int,
+        status: str,
+        *,
+        destination: str | None = None,
+        error: str | None = None,
+        content_sha256: str | None = None,
+        hash_verified: bool | None = None,
     ) -> None:
         with self._db.transaction() as connection:
             connection.execute(
-                "UPDATE operations SET status = ?, error = ?, destination_path = COALESCE(?, destination_path)"
+                "UPDATE operations SET status = ?, error = ?,"
+                " destination_path = COALESCE(?, destination_path),"
+                " content_sha256 = COALESCE(?, content_sha256),"
+                " hash_verified = COALESCE(?, hash_verified)"
                 " WHERE id = ?",
-                (status, error, destination, operation_id),
+                (
+                    status,
+                    error,
+                    destination,
+                    content_sha256,
+                    None if hash_verified is None else int(hash_verified),
+                    operation_id,
+                ),
             )
 
     def set_undo_result(self, operation_id: int, undo_status: str, error: str | None = None) -> None:
@@ -249,4 +279,6 @@ def _operation_from_row(row: sqlite3.Row) -> OperationRecord:
         undo_status=row["undo_status"],
         undo_error=row["undo_error"],
         undone_at=row["undone_at"],
+        content_sha256=row["content_sha256"],
+        hash_verified=bool(row["hash_verified"]),
     )

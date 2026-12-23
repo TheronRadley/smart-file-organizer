@@ -69,6 +69,17 @@ class SettingsPage(BasePage):
         self._collision = self._option(row, "If a name already exists", list(COLLISION_LABELS), 230)
         self._recursive = ctk.CTkCheckBox(general, text="Include subfolders by default", text_color=theme.TEXT)
         self._recursive.pack(anchor="w", padx=16, pady=(0, 14))
+        self._verify_hashes = ctk.CTkCheckBox(
+            general,
+            text="Verify file contents (SHA-256) before and after each move",
+            text_color=theme.TEXT,
+        )
+        self._verify_hashes.pack(anchor="w", padx=16)
+        muted_label(
+            general,
+            "Reads every byte of every file twice, so moves are slower (especially large files). "
+            "Detects a replacement file that metadata checks cannot tell apart.",
+        ).pack(anchor="w", padx=16, pady=(2, 14))
 
         rules = Card(body)
         rules.grid(row=2, column=0, sticky="ew", pady=(0, 12))
@@ -160,6 +171,7 @@ class SettingsPage(BasePage):
         self._mode.set(_label_for(MODE_LABELS, settings.organize_by))
         self._collision.set(_label_for(COLLISION_LABELS, settings.collision_strategy))
         _checkbox(self._recursive, settings.recursive_scan)
+        _checkbox(self._verify_hashes, settings.verify_content_hashes)
         for name, entry in self._folder_entries.items():
             entry.delete(0, "end")
             entry.insert(0, settings.category_folders.get(name, _default_folder(name)))
@@ -231,6 +243,7 @@ class SettingsPage(BasePage):
         updated.organize_by = MODE_LABELS[self._mode.get()]
         updated.collision_strategy = COLLISION_LABELS[self._collision.get()]
         updated.recursive_scan = bool(self._recursive.get())
+        updated.verify_content_hashes = bool(self._verify_hashes.get())
         updated.category_folders = folders
         updated.extension_overrides = overrides
         updated.disabled_categories = disabled

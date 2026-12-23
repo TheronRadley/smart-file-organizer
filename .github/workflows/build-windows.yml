@@ -30,13 +30,42 @@ jobs:
         run: python -m pytest -q
 
       - name: Build executable
-        run: >
-          pyinstaller --noconfirm --clean --windowed --name SmartFileOrganizer
-          --paths src --collect-all customtkinter app.py
+        run: python scripts/build_windows.py --exe-only
 
-      - name: Upload artifact
+      # Optional: signs only when the WINDOWS_SIGN_* secrets are configured;
+        # otherwise logs a warning and leaves the binaries unsigned.
+      - name: Sign executable (if signing secrets are configured)
+        env:
+          SFO_SIGN_PFX_BASE64: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
+          SFO_SIGN_PASSWORD: ${{ secrets.WINDOWS_SIGN_PASSWORD }}
+          SFO_SIGN_THUMBPRINT: ${{ secrets.WINDOWS_SIGN_THUMBPRINT }}
+          SFO_TIMESTAMP_URL: ${{ secrets.WINDOWS_SIGN_TIMESTAMP_URL }}
+        run: python scripts/sign_windows.py dist/SmartFileOrganizer/SmartFileOrganizer.exe
+
+      - name: Build installer
+        run: python scripts/build_windows.py --installer-only
+
+      - name: Sign installer (if signing secrets are configured)
+        env:
+          SFO_SIGN_PFX_BASE64: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
+          SFO_SIGN_PASSWORD: ${{ secrets.WINDOWS_SIGN_PASSWORD }}
+          SFO_SIGN_THUMBPRINT: ${{ secrets.WINDOWS_SIGN_THUMBPRINT }}
+          SFO_TIMESTAMP_URL: ${{ secrets.WINDOWS_SIGN_TIMESTAMP_URL }}
+        run: |
+          $installer = Get-ChildItem dist/SmartFileOrganizer-Setup-*.exe | Select-Object -First 1
+          if (-not $installer) { throw "Installer not found under dist/" }
+          python scripts/sign_windows.py $installer.FullName
+
+      - name: Upload executable artifact
         uses: actions/upload-artifact@v7
         with:
-          name: SmartFileOrganizer-windows
+          name: SmartFileOrganizer-windows-exe
           path: dist/SmartFileOrganizer/
+          if-no-files-found: error
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: SmartFileOrganizer-windows-installer
+          path: dist/SmartFileOrganizer-Setup-*.exe
           if-no-files-found: error

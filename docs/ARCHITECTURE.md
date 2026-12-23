@@ -40,7 +40,9 @@ and the interface never reimplements a rule.
 | `core/metadata.py` | Lightweight metadata and image dimensions from file headers. |
 | `core/watcher.py` | `FolderWatcher` (poll, stability, de-duplication, pause/resume/stop) and `WatchManager`. Stopping cancels the scan and the move batch, and the thread handle is kept until the worker has exited. |
 | `core/export.py` | Read-only CSV/JSON exports of history, scan results and duplicate reports. |
-| `core/recovery.py` | Guidance for moves that did not finish cleanly: where the file is now, and the safest next step. |
+| `core/recovery.py` | Guidance for moves that did not finish cleanly: where the file is now, and the safest next step. Optional hash checks when a digest was recorded. |
+| `core/resume.py` | Resumable recovery: reclassifies each recorded move (move / complete interrupted link / reconcile / leave alone) and finishes only the provably safe ones; retries part-finished undo through the guarded undo. |
+| `core/hashing.py` | Opt-in SHA-256 verification: no-follow hashing with before/after identity checks and chunk-level cancellation, shared by organizer, undo and resume. |
 | `database/db.py` | Per-thread connections, `BEGIN IMMEDIATE` transactions, integrity check, corrupt-file preservation. |
 | `database/migrations.py` | Ordered schema migrations tracked with `PRAGMA user_version`. |
 | `utils/paths.py` | Containment checks, safe folder names, unique names, app data location. |

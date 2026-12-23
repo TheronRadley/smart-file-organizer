@@ -11,9 +11,11 @@ from smart_file_organizer.core.models import (
     OperationRecord,
 )
 from smart_file_organizer.core.recovery import UNFINISHED_BATCH_STATUSES, RecoveryError, recovery_steps
+from smart_file_organizer.core.resume import ResumeResult, resume_or_undo
 from smart_file_organizer.core.undo import (
     UndoError,
     UndoPreview,
+    UndoResult,
     preview_undo,
     undo_batch,
 )
@@ -25,6 +27,7 @@ from smart_file_organizer.ui.pages.base import BasePage, button, muted_label
 from smart_file_organizer.utils.formatting import format_size, format_timestamp
 
 UNDO_KEY = "undo"
+RESUME_KEY = "resume"
 
 
 class HistoryPage(BasePage):
@@ -43,6 +46,7 @@ class HistoryPage(BasePage):
         button(toolbar, "Refresh", self.refresh, width=110).pack(side="left", padx=8)
         button(toolbar, "Clear history…", self._clear, width=150).pack(side="left")
         button(toolbar, "Recovery guidance…", self._recovery, width=170).pack(side="left", padx=8)
+        button(toolbar, "Resume / retry…", self._resume, width=150).pack(side="left", padx=8)
         button(toolbar, "Export history…", self._export, width=150).pack(side="left")
         self._note = muted_label(toolbar, "")
         self._note.pack(side="right")
@@ -157,7 +161,12 @@ class HistoryPage(BasePage):
             return
 
         def work(task: TaskContext):
-            return undo_batch(batch.id, self.ctx.history, cancel_event=task.cancel_event)
+            return undo_batch(
+                batch.id,
+                self.ctx.history,
+                cancel_event=task.cancel_event,
+                verify_content_hash=self.ctx.settings.verify_content_hashes,
+            )
 
         def success(result) -> None:
             self.notify(f"Undo finished: {result.restored} restored, {result.failed} failed, {result.skipped} skipped.")
@@ -201,6 +210,85 @@ class HistoryPage(BasePage):
         if extra > 0:
             lines += f"\n…and {extra} more."
         self._banner.show(f"{len(steps)} move(s) need a decision:\n{lines}", color=theme.WARNING)
+
+    def _resume(self) -> None:
+        batch = self._selected_batch()
+        if batch is None:
+            return
+        if self.runner.any_busy():
+            dialogs.info(self, "Operation in progress", "Wait for the running operation to finish first.")
+            return
+        operations = self.ctx.history.list_operations(batch.id)
+        undo_unresolved = any(
+            op.op_type == "move" and op.status == "success" and op.undo_status in ("failed", "undoing")
+            for op in operations
+        )
+        forward_pending = any(
+            op.op_type == "move" and op.status in ("pending", "interrupted", "failed") for op in operations
+        )
+        if undo_unresolved or batch.status == "undo_partial":
+            prompt = (
+                "Retry undoing this batch?\n\n"
+                "Undo re-checks every file before touching any of them, so files that were fixed by hand "
+                "since the failed undo are restored and changed files still block the batch."
+            )
+            is_undo = True
+        elif forward_pending:
+            prompt = (
+                "Resume this unfinished batch?\n\n"
+                "Only files that still match their history record are moved. A file found at both locations, "
+                "a changed file, or an occupied destination is left exactly as it is and reported. "
+                "Nothing is overwritten or deleted."
+            )
+            is_undo = False
+        else:
+            dialogs.info(
+                self,
+                "Nothing to resume",
+                "This batch has no unfinished moves and no unfinished undo. "
+                "Completed batches can be reversed with Undo instead.",
+            )
+            return
+        if not dialogs.confirm(self, "Resume batch" if not is_undo else "Retry undo", prompt):
+            return
+
+        def work(task: TaskContext):
+            return resume_or_undo(
+                batch.id,
+                self.ctx.history,
+                cancel_event=task.cancel_event,
+                verify_content_hash=self.ctx.settings.verify_content_hashes,
+            )
+
+        def success(result) -> None:
+            if isinstance(result, UndoResult):
+                headline = (
+                    f"Undo retry finished: {result.restored} restored, {result.failed} failed, "
+                    f"{result.skipped} skipped."
+                )
+                messages = result.messages
+            elif isinstance(result, ResumeResult):
+                headline = (
+                    f"Resume finished: {result.moved} moved, {result.completed_links} finished, "
+                    f"{result.reconciled} reconciled, {result.failed} failed, {result.skipped} skipped."
+                )
+                messages = result.messages
+            else:  # pragma: no cover - resume_or_undo only returns the two types above
+                headline = "Resume finished."
+                messages = ()
+            self.notify(headline)
+            if messages:
+                self._banner.show("\n".join(str(m)[:200] for m in messages[:6]), color=theme.WARNING)
+            else:
+                self._banner.hide()
+            self.refresh()
+
+        self.runner.submit(
+            RESUME_KEY,
+            work,
+            on_success=success,
+            on_error=lambda m: dialogs.error(self, "Resume failed", m),
+        )
 
     def _export(self) -> None:
         if not self.ctx.history.list_batches(limit=1):

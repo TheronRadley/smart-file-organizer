@@ -2,9 +2,38 @@
 
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project
-aims to follow [Semantic Versioning](https://semver.org/) once it has its first release.
+follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+
+No unreleased changes yet.
+
+## [0.1.0] - 2026-10-26
+
+First versioned release. The installer build, Authenticode signing pipeline
+and versioned release workflow are in place (see RELEASING.md); tag releases
+require signing secrets and fail closed without them.
+
+### Added
+- **Resumable recovery.** History gains *Resume / retry*: unfinished moves are finished only
+  when the file still matches its history record (unchanged files move; a move interrupted
+  after its destination link was created is completed by removing only the original name; a
+  completed-but-unrecorded move is reconciled; conflicts are left untouched and reported).
+  Part-finished undo retries through the same guarded undo, and a resume cancelled midway
+  can simply be run again.
+- **Optional content-hash verification.** A Settings toggle hashes every file (SHA-256)
+  before and after moving it, records the digest in history and exports, and flags a
+  destination mismatch as a failure. Recorded hashes are always re-checked by undo and
+  resume, closing the documented gap where a replacement reuses inode, size and timestamp.
+- **Windows installer and signed releases.** Inno Setup installer built by
+  `scripts/build_windows.py` (stable AppId, uninstall keeps AppData history), Authenticode
+  signing via `scripts/sign_windows.py`, checksums written after signing, and a tag-triggered
+  release workflow with version-consistency checks.
+- **Automated Windows safety checklist.** Real junction, occupied-destination, unusual-name,
+  sparse >4 GB, export and undo scenarios, plus a child-process kill mid-batch with restart
+  recovery and resume, all run in CI including windows-latest. FAT32/SMB media checks and
+  the packaged-installer desktop walkthrough remain manual items, tracked honestly in the
+  checklist.
 
 ### Safety (audit on 080e9db)
 - **Destination vanishing or changing mid-move can no longer lose files.** If the destination

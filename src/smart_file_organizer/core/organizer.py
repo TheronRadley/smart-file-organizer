@@ -36,6 +36,7 @@ from smart_file_organizer.config import (
 )
 from smart_file_organizer.core.classifier import Classifier
 from smart_file_organizer.core.fileops import MoveRollbackError, SourceChangedError, move_no_overwrite
+from smart_file_organizer.core.hashing import HashCancelledError, HashVerificationError, sha256_of_file
 from smart_file_organizer.core.history import HistoryRepository
 from smart_file_organizer.core.models import (
     BATCH_ORGANIZE,
@@ -258,11 +259,16 @@ def execute_plan(
     cancel_event: threading.Event | None = None,
     progress: ProgressCallback | None = None,
     kind: str = BATCH_ORGANIZE,
+    verify_content_hash: bool = False,
 ) -> BatchOutcome:
     """Apply (or dry-run) the selected operations of ``plan``.
 
     ``selected`` holds operation indices; None means every operation. Dry runs
     perform the same validation but never create folders, move files or write history.
+
+    With ``verify_content_hash``, each file is SHA-256 hashed before it moves
+    (the digest is recorded in history) and hashed again at the destination;
+    a mismatch is reported as a failure and left for inspection, never hidden.
     """
     if not dry_run and history is None:
         raise ValueError("A history repository is required when changes are applied")
@@ -271,7 +277,14 @@ def execute_plan(
 
     if dry_run:
         return _execute_plan(
-            plan, operations, history=history, dry_run=True, cancel_event=cancel_event, progress=progress, kind=kind
+            plan,
+            operations,
+            history=history,
+            dry_run=True,
+            cancel_event=cancel_event,
+            progress=progress,
+            kind=kind,
+            verify_content_hash=verify_content_hash,
         )
 
     with operation_lock(plan.root) as acquired:
@@ -294,7 +307,14 @@ def execute_plan(
             )
             return outcome
         return _execute_plan(
-            plan, operations, history=history, dry_run=False, cancel_event=cancel_event, progress=progress, kind=kind
+            plan,
+            operations,
+            history=history,
+            dry_run=False,
+            cancel_event=cancel_event,
+            progress=progress,
+            kind=kind,
+            verify_content_hash=verify_content_hash,
         )
 
 
@@ -307,6 +327,7 @@ def _execute_plan(
     cancel_event: threading.Event | None,
     progress: ProgressCallback | None,
     kind: str,
+    verify_content_hash: bool = False,
 ) -> BatchOutcome:
     batch_id: str | None = None
     if not dry_run and operations and history is not None:
@@ -320,7 +341,9 @@ def _execute_plan(
             for remaining in operations[position - 1 :]:
                 outcome.outcomes.append(_record_skip(remaining, CANCELLED_REASON, history, batch_id))
             break
-        outcome.outcomes.append(_apply_operation(operation, plan, dry_run, history, batch_id))
+        outcome.outcomes.append(
+            _apply_operation(operation, plan, dry_run, history, batch_id, cancel_event, verify_content_hash)
+        )
         if progress is not None:
             progress(position, total)
 
@@ -376,6 +399,8 @@ def _apply_operation(
     dry_run: bool,
     history: HistoryRepository | None,
     batch_id: str | None,
+    cancel_event: threading.Event | None = None,
+    verify_content_hash: bool = False,
 ) -> OperationOutcome:
     if operation.status != STATUS_READY or operation.destination is None:
         return _record_skip(operation, operation.reason or "Not eligible", history, batch_id)
@@ -427,6 +452,33 @@ def _apply_operation(
     if refusal is not None:
         return _record_skip(operation, refusal, history, batch_id)
 
+    # Optional content verification: hash the validated source now. If the
+    # file cannot be hashed (changed, unreadable, cancelled) it is not moved,
+    # because a move we cannot verify is exactly what this setting prevents.
+    source_digest: str | None = None
+    if verify_content_hash:
+        try:
+            source_digest = sha256_of_file(
+                operation.source,
+                expected_size=operation.size,
+                expected_modified_ns=operation.modified_ns,
+                expected_file_id=operation.file_id,
+                cancel_event=cancel_event,
+            )
+        except HashCancelledError:
+            return _record_skip(operation, CANCELLED_REASON, history, batch_id)
+        except HashVerificationError as exc:
+            return _record_skip(
+                operation, f"Content could not be hashed for verification; not moved: {exc}", history, batch_id
+            )
+        except OSError as exc:
+            return _record_skip(
+                operation,
+                f"Content could not be hashed for verification; not moved: {describe_os_error(exc)}",
+                history,
+                batch_id,
+            )
+
     operation_id = history.record_operation(
         batch_id,
         OP_MOVE,
@@ -436,6 +488,7 @@ def _apply_operation(
         modified_ns=operation.modified_ns,
         file_id=operation.file_id,
         status=STATUS_PENDING,
+        content_sha256=source_digest,
     )
 
     # Last-moment containment re-check: the destination folder could have been
@@ -477,8 +530,55 @@ def _apply_operation(
             operation.index, str(operation.source), str(target), STATUS_FAILED, reason, operation.size
         )
 
+    # Optional verification, second half: hash the file at its new location
+    # and compare with the digest recorded before the move. A mismatch (or a
+    # file that can no longer be read) is a failure the user must see: the
+    # file stays where it is, nothing is renamed back automatically, and
+    # undo/resume will refuse the file until a person has checked it.
+    hash_verified = False
+    if verify_content_hash and source_digest is not None:
+        try:
+            destination_digest = sha256_of_file(
+                target,
+                expected_size=operation.size,
+                expected_modified_ns=operation.modified_ns,
+                expected_file_id=operation.file_id,
+                cancel_event=cancel_event,
+            )
+        except HashCancelledError:
+            reason = (
+                "Moved, but the destination content was not verified because hashing was cancelled; "
+                f"check the file at '{target}' manually before undoing"
+            )
+            history.update_operation(operation_id, STATUS_FAILED, error=reason)
+            return OperationOutcome(
+                operation.index, str(operation.source), str(target), STATUS_FAILED, reason, operation.size
+            )
+        except (HashVerificationError, OSError) as exc:
+            detail = str(exc) if isinstance(exc, HashVerificationError) else describe_os_error(exc)
+            reason = (
+                f"Moved, but the destination content could not be verified ({detail}); "
+                f"the file was left at '{target}'. Check it before undoing or resuming."
+            )
+            history.update_operation(operation_id, STATUS_FAILED, error=reason)
+            return OperationOutcome(
+                operation.index, str(operation.source), str(target), STATUS_FAILED, reason, operation.size
+            )
+        if destination_digest != source_digest:
+            reason = (
+                "Destination content does not match the hash recorded before the move; "
+                f"the file was left at '{target}'. Check it before undoing or resuming."
+            )
+            history.update_operation(operation_id, STATUS_FAILED, error=reason)
+            return OperationOutcome(
+                operation.index, str(operation.source), str(target), STATUS_FAILED, reason, operation.size
+            )
+        hash_verified = True
+
     try:
-        history.update_operation(operation_id, STATUS_SUCCESS, destination=str(target))
+        history.update_operation(
+            operation_id, STATUS_SUCCESS, destination=str(target), hash_verified=hash_verified or None
+        )
     except Exception:
         # The file is already moved. The operation stays 'pending' in history,
         # so on the next start it is marked interrupted and Recovery guidance

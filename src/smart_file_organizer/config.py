@@ -89,6 +89,10 @@ class Settings:
     extension_overrides: dict[str, str] = field(default_factory=dict)
     disabled_categories: list[str] = field(default_factory=list)
     large_file_min_mb: float = 100.0
+    # Optional: hash every file (SHA-256) before and after moving it. Slower,
+    # especially for large files, but detects a replacement that metadata
+    # checks cannot distinguish. Off by default.
+    verify_content_hashes: bool = False
     watch_folders: list[str] = field(default_factory=list)
     watch_auto_apply: bool = False
     watch_recursive: bool = False

@@ -217,6 +217,8 @@ class OperationRecord:
     undo_status: str | None
     undo_error: str | None
     undone_at: float | None
+    content_sha256: str | None = None  # SHA-256 recorded when verification was on
+    hash_verified: bool = False  # destination checked against content_sha256
 
 
 @dataclass(frozen=True)

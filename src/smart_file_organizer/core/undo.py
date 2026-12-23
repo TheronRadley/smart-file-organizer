@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from smart_file_organizer.core.fileops import MoveRollbackError, move_no_overwrite
+from smart_file_organizer.core.hashing import HashCancelledError, HashVerificationError, sha256_of_file
 from smart_file_organizer.core.history import HistoryRepository
 from smart_file_organizer.core.models import (
     BATCH_ORGANIZE,
@@ -148,22 +149,38 @@ def _check_move(operation: OperationRecord, root: Path) -> UndoItem:
     return UndoItem(operation, original, current, UNDO_STATUS_READY)
 
 
-def undo_batch(batch_id: str, history: HistoryRepository, *, cancel_event: threading.Event | None = None) -> UndoResult:
+def undo_batch(
+    batch_id: str,
+    history: HistoryRepository,
+    *,
+    cancel_event: threading.Event | None = None,
+    verify_content_hash: bool = False,
+) -> UndoResult:
     """Reverse a batch if it is safe to do so. Refuses (changing nothing) otherwise.
 
     Individual moves are re-checked just before they run, so a file changed
     during the undo is reported instead of being overwritten. The batch root
     is locked against concurrent organize/watch operations for the duration.
+
+    Content hashes: when ``verify_content_hash`` is on, each file is hashed
+    before it is restored and again at its original location. A hash recorded
+    by the original move is always checked, even when this flag is off,
+    because that check is what proves the file at the organized location is
+    still the file that was moved there.
     """
     preview_root = preview_undo(batch_id, history).batch.root_path
     with operation_lock(preview_root) as acquired:
         if not acquired:
             raise UndoError("Another file operation is already running for this folder; undo changed nothing.")
-        return _undo_batch_locked(batch_id, history, cancel_event=cancel_event)
+        return _undo_batch_locked(batch_id, history, cancel_event=cancel_event, verify_content_hash=verify_content_hash)
 
 
 def _undo_batch_locked(
-    batch_id: str, history: HistoryRepository, *, cancel_event: threading.Event | None = None
+    batch_id: str,
+    history: HistoryRepository,
+    *,
+    cancel_event: threading.Event | None = None,
+    verify_content_hash: bool = False,
 ) -> UndoResult:
     preview = preview_undo(batch_id, history)
     if not preview.items:
@@ -205,6 +222,43 @@ def _undo_batch_locked(
             skipped += 1
             messages.append(f"Skipped {item.current.name}: {final_check.reason}")
             continue
+        # Content check before anything is journaled or moved. Explicit
+        # verification hashes now; a hash recorded by the original move is
+        # always checked (see the docstring of undo_batch).
+        recorded_digest = item.operation.content_sha256
+        check_content = verify_content_hash or recorded_digest is not None
+        before_digest: str | None = None
+        if check_content:
+            try:
+                before_digest = sha256_of_file(
+                    item.current,
+                    expected_size=item.operation.size_bytes,
+                    expected_modified_ns=item.operation.modified_ns,
+                    expected_file_id=item.operation.file_id,
+                    cancel_event=cancel_event,
+                )
+            except HashCancelledError:
+                skipped += 1
+                messages.append(f"Skipped {item.current.name}: Cancelled before this file was restored")
+                continue
+            except HashVerificationError as exc:
+                skipped += 1
+                messages.append(f"Skipped {item.current.name}: Content could not be verified, not restored: {exc}")
+                continue
+            except OSError as exc:
+                skipped += 1
+                messages.append(
+                    f"Skipped {item.current.name}: Content could not be verified, not restored: "
+                    f"{describe_os_error(exc)}"
+                )
+                continue
+            if recorded_digest is not None and before_digest != recorded_digest:
+                skipped += 1
+                messages.append(
+                    f"Skipped {item.current.name}: Content does not match the hash recorded when it was "
+                    "organized; check the file manually"
+                )
+                continue
         # Journal undo intent BEFORE restoring: if the outcome write below (or
         # the process) fails after the file is restored, the operation stays in
         # 'undoing' state and the batch is marked undo_partial, which Recovery
@@ -226,6 +280,53 @@ def _undo_batch_locked(
             history.set_undo_result(item.operation.id, UNDO_FAILED, reason)
             messages.append(f"Could not restore {item.current.name}: {reason}")
             continue
+        # Second content check at the restored location (same rule as before
+        # the move: recorded hashes are always checked, explicit verification
+        # always checks). The file is physically back at its original path;
+        # a mismatch means it changed during the restore and must be flagged,
+        # not silently counted as undone.
+        if check_content and before_digest is not None:
+            try:
+                after_digest = sha256_of_file(
+                    item.original,
+                    expected_size=item.operation.size_bytes,
+                    expected_modified_ns=item.operation.modified_ns,
+                    expected_file_id=item.operation.file_id,
+                    cancel_event=cancel_event,
+                )
+            except HashCancelledError:
+                failed += 1
+                reason = (
+                    "Restored, but the content was not verified because hashing was cancelled; check Recovery guidance"
+                )
+                history.set_undo_result(item.operation.id, UNDO_FAILED, reason)
+                messages.append(f"Restored {item.current.name}, but {reason}")
+                continue
+            except (HashVerificationError, OSError) as exc:
+                failed += 1
+                detail = str(exc) if isinstance(exc, HashVerificationError) else describe_os_error(exc)
+                reason = f"Restored, but the content could not be verified ({detail}); check Recovery guidance"
+                history.set_undo_result(item.operation.id, UNDO_FAILED, reason)
+                messages.append(f"Restored {item.current.name}, but {reason}")
+                continue
+            if after_digest != before_digest:
+                failed += 1
+                reason = "Restored, but the content does not match the hash taken before the restore"
+                history.set_undo_result(item.operation.id, UNDO_FAILED, reason)
+                messages.append(f"Restored {item.current.name}, but {reason}; check the file manually")
+                continue
+            # Record a newly taken digest (or the verified flag) so a later
+            # recovery or resume can prove the same thing without trusting
+            # this run. A failed write here must not undo the restore.
+            try:
+                history.update_operation(
+                    item.operation.id,
+                    STATUS_SUCCESS,
+                    content_sha256=before_digest,
+                    hash_verified=True,
+                )
+            except Exception:
+                logger.exception("Restored %s but could not record its content hash", item.current.name)
         restored += 1
         try:
             history.set_undo_result(item.operation.id, UNDO_DONE)

@@ -225,6 +225,7 @@ class AutomationPage(BasePage):
             disabled_categories=frozenset(settings.disabled_categories),
             interval_seconds=float(settings.watch_interval_seconds),
             stable_seconds=STABLE_SECONDS,
+            verify_content_hashes=settings.verify_content_hashes,
         )
         self.ctx.watches.update_config(config)
 
@@ -265,6 +266,7 @@ class AutomationPage(BasePage):
             disabled_categories=frozenset(settings.disabled_categories),
             interval_seconds=float(settings.watch_interval_seconds),
             stable_seconds=STABLE_SECONDS,
+            verify_content_hashes=settings.verify_content_hashes,
         )
         started = 0
         for folder in folders:

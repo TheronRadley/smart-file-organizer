@@ -1,0 +1,168 @@
+name: Release
+
+# Signed, versioned releases.
+#
+# Push a tag like v0.1.0 (matching pyproject.toml) to cut a release. Tag
+# builds REQUIRE Authenticode signing secrets and fail without them, so a
+# release can never quietly ship unsigned. A manual workflow_dispatch run
+# builds the same artifacts without publishing, and signs only if the
+# secrets are present.
+#
+# Required repository secrets for a real release (see RELEASING.md):
+#   WINDOWS_SIGN_PFX_BASE64   base64 .pfx code-signing certificate
+#   WINDOWS_SIGN_PASSWORD     its password
+# Optional:
+#   WINDOWS_SIGN_THUMBPRINT   installed-certificate thumbprint (instead of a .pfx)
+#   WINDOWS_SIGN_TIMESTAMP_URL  RFC 3161 timestamp server
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      prerelease:
+        description: "Mark the GitHub release as a prerelease"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Build, sign and publish
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Check version consistency
+        shell: bash
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            python scripts/check_version.py --tag "${{ github.ref_name }}"
+          else
+            python scripts/check_version.py
+          fi
+
+      - name: Resolve version
+        shell: bash
+        run: |
+          VERSION="$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "Version: $VERSION"
+
+      - name: Lint and test
+        shell: bash
+        env:
+          SFO_REQUIRE_GUI: "1"
+        run: |
+          ruff check .
+          ruff format --check .
+          python -m pytest -q
+
+      - name: Build executable
+        run: python scripts/build_windows.py --exe-only
+
+      - name: Sign executable
+        env:
+          SFO_SIGN_PFX_BASE64: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
+          SFO_SIGN_PASSWORD: ${{ secrets.WINDOWS_SIGN_PASSWORD }}
+          SFO_SIGN_THUMBPRINT: ${{ secrets.WINDOWS_SIGN_THUMBPRINT }}
+          SFO_TIMESTAMP_URL: ${{ secrets.WINDOWS_SIGN_TIMESTAMP_URL }}
+          # Tag releases must be signed; manual runs may build unsigned.
+          SFO_REQUIRE_SIGNING: ${{ github.ref_type == 'tag' && '1' || '0' }}
+        run: python scripts/sign_windows.py dist/SmartFileOrganizer/SmartFileOrganizer.exe
+
+      - name: Build installer
+        run: python scripts/build_windows.py --installer-only
+
+      - name: Sign installer
+        env:
+          SFO_SIGN_PFX_BASE64: ${{ secrets.WINDOWS_SIGN_PFX_BASE64 }}
+          SFO_SIGN_PASSWORD: ${{ secrets.WINDOWS_SIGN_PASSWORD }}
+          SFO_SIGN_THUMBPRINT: ${{ secrets.WINDOWS_SIGN_THUMBPRINT }}
+          SFO_TIMESTAMP_URL: ${{ secrets.WINDOWS_SIGN_TIMESTAMP_URL }}
+          SFO_REQUIRE_SIGNING: ${{ github.ref_type == 'tag' && '1' || '0' }}
+        shell: bash
+        run: |
+          mapfile -t INSTALLERS < <(ls dist/SmartFileOrganizer-Setup-*.exe)
+          python scripts/sign_windows.py "${INSTALLERS[@]}"
+
+      - name: Create portable zip and checksums
+        shell: bash
+        run: |
+          python - <<'PYEOF'
+          import os, shutil, zipfile
+          from pathlib import Path
+          version = os.environ["VERSION"]
+          dist = Path("dist")
+          exe_dir = dist / "SmartFileOrganizer"
+          if not exe_dir.is_dir():
+              raise SystemExit(f"Missing executable folder: {exe_dir}")
+          archive = dist / f"SmartFileOrganizer-{version}-windows-portable.zip"
+          with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as zf:
+              for path in sorted(exe_dir.rglob("*")):
+                  if path.is_file():
+                      zf.write(path, Path("SmartFileOrganizer") / path.relative_to(exe_dir))
+          print(f"Wrote {archive}")
+          PYEOF
+          python scripts/make_checksums.py --output dist/SHA256SUMS.txt dist/SmartFileOrganizer-Setup-*.exe dist/SmartFileOrganizer-*-windows-portable.zip
+
+      - name: Prepare release notes
+        shell: bash
+        run: |
+          python scripts/release_notes.py --version "$VERSION" --output release-notes.md
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            echo "This release is Authenticode-signed. Verify with \`Get-AuthenticodeSignature <file>\` in PowerShell." >> release-notes.md
+          else
+            echo "NOTE: this manual run did not publish a release." >> release-notes.md
+          fi
+          cat release-notes.md
+
+      - name: Upload artifacts (manual run)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v7
+        with:
+          name: SmartFileOrganizer-${{ env.VERSION }}-manual-build
+          path: |
+            dist/SmartFileOrganizer-Setup-*.exe
+            dist/SmartFileOrganizer-*-windows-portable.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish GitHub release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          TAG="${{ github.ref_name }}"
+          ASSETS=(dist/SmartFileOrganizer-Setup-*.exe dist/SmartFileOrganizer-*-windows-portable.zip dist/SHA256SUMS.txt)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          else
+            FLAGS=()
+            case "$TAG" in
+              *-*) FLAGS+=(--prerelease) ;;
+            esac
+            if [ "${{ inputs.prerelease }}" = "true" ]; then
+              FLAGS+=(--prerelease)
+            fi
+            gh release create "$TAG" "${ASSETS[@]}" --title "Smart File Organizer $VERSION" --notes-file release-notes.md "${FLAGS[@]}"
+          fi

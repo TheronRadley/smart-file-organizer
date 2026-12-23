@@ -445,6 +445,7 @@ class OrganizePage(BasePage):
                 selected=indices,
                 cancel_event=task.cancel_event,
                 progress=lambda done, total: task.report(f"Moving {done:,} of {total:,}…"),
+                verify_content_hash=self.ctx.settings.verify_content_hashes,
             )
 
         def success(outcome: BatchOutcome) -> None:

@@ -8,7 +8,14 @@ next step can be stated per file instead of leaving the user to guess.
 
 Everything here is read-only. The recommended action is always the one that
 cannot lose data: where an interrupted move left two copies, both are named and
-neither is removed.
+neither is removed. Acting on this guidance is the job of
+``core.resume`` (History page: Resume / retry), which re-verifies every file
+before it moves anything.
+
+With ``verify_hashes=True``, guidance for operations that recorded a content
+hash also checks the file against that hash before claiming where it is;
+without it only existence and metadata identity are checked. Hashing reads
+whole files, so the default stays metadata-only for instant display.
 """
 
 from __future__ import annotations
@@ -18,6 +25,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from smart_file_organizer.core.hashing import HashVerificationError, sha256_of_file
 from smart_file_organizer.core.history import HistoryRepository
 from smart_file_organizer.core.models import (
     OP_MOVE,
@@ -72,33 +80,55 @@ def unfinished_batches(history: HistoryRepository, *, limit: int | None = None) 
     return [batch for batch in history.list_batches(limit) if batch.status in UNFINISHED_BATCH_STATUSES]
 
 
-def recovery_steps(batch_id: str, history: HistoryRepository) -> tuple[RecoveryStep, ...]:
-    """Guidance for every move of ``batch_id`` that did not finish cleanly."""
+def recovery_steps(
+    batch_id: str, history: HistoryRepository, *, verify_hashes: bool = False
+) -> tuple[RecoveryStep, ...]:
+    """Guidance for every move of ``batch_id`` that did not finish cleanly.
+
+    ``verify_hashes`` additionally checks files against any content hash
+    recorded for them; it can be slow for large files and is off by default.
+    """
     batch = history.get_batch(batch_id)
     if batch is None:
         raise RecoveryError("That batch no longer exists in history.")
-    steps = [step for step in (_step_for(op) for op in history.list_operations(batch_id)) if step is not None]
+    steps = [
+        step for step in (_step_for(op, verify_hashes) for op in history.list_operations(batch_id)) if step is not None
+    ]
     logger.info("Recovery guidance for batch %s: %d item(s)", batch_id, len(steps))
     return tuple(steps)
 
 
-def _step_for(operation: OperationRecord) -> RecoveryStep | None:
+def _step_for(operation: OperationRecord, verify_hashes: bool = False) -> RecoveryStep | None:
     if operation.op_type != OP_MOVE:
         return None
     if operation.status in (STATUS_PENDING, STATUS_INTERRUPTED):
-        return _interrupted(operation)
+        return _interrupted(operation, verify_hashes)
     if operation.status == STATUS_FAILED:
-        return _failed(operation)
+        return _failed(operation, verify_hashes)
     if operation.status == STATUS_SUCCESS and operation.undo_status == UNDO_FAILED:
         return _undo_failed(operation)
     if operation.status == STATUS_SUCCESS and operation.undo_status == UNDO_PENDING:
-        return _undo_unresolved(operation)
+        return _undo_unresolved(operation, verify_hashes)
     return None
 
 
-def _interrupted(operation: OperationRecord) -> RecoveryStep:
+def _interrupted(operation: OperationRecord, verify_hashes: bool = False) -> RecoveryStep:
     source, destination = operation.source_path or "", operation.destination_path or ""
     at_source, at_destination = _exists(source), _exists(destination)
+    # With hash verification on, a file that exists but does not match the
+    # recorded hash is not claimed to be the recorded file at all.
+    source_unverified = at_source and verify_hashes and not _content_matches(source, operation)
+    destination_unverified = at_destination and verify_hashes and not _content_matches(destination, operation)
+    if source_unverified or destination_unverified:
+        where = source if source_unverified else destination
+        detail = (
+            f"the move did not finish cleanly and a file at '{where}' does not match the content hash "
+            "recorded for this move."
+        )
+        action = (
+            "Do not resume or undo this file until you have checked it manually; something else may have replaced it."
+        )
+        return RecoveryStep(operation, SEVERITY_ATTENTION, "This move was interrupted", detail, action)
     if at_source and at_destination:
         detail = (
             f"the move did not finish cleanly and the file is now at both recorded locations, "
@@ -126,10 +156,17 @@ def _interrupted(operation: OperationRecord) -> RecoveryStep:
     return RecoveryStep(operation, SEVERITY_ATTENTION, "This move was interrupted", detail, action)
 
 
-def _failed(operation: OperationRecord) -> RecoveryStep:
+def _failed(operation: OperationRecord, verify_hashes: bool = False) -> RecoveryStep:
     source, destination = operation.source_path or "", operation.destination_path or ""
     reason = operation.error or "an unreported error"
     if _exists(source):
+        if verify_hashes and not _content_matches(source, operation):
+            detail = (
+                f"the move failed ({reason}) and a file at '{source}' does not match the content hash "
+                "recorded for this move."
+            )
+            action = "Do not retry until you have checked that file manually; it may have been replaced."
+            return RecoveryStep(operation, SEVERITY_ATTENTION, "This move failed", detail, action)
         detail = f"the move failed ({reason}) and the file was left at '{source}'."
         action = "Resolve the reported cause - access rights, a full disk, an occupied destination - and run it again."
     elif _exists(destination):
@@ -163,7 +200,24 @@ def _exists(path: str) -> bool:
         return False
 
 
-def _undo_unresolved(operation: OperationRecord) -> RecoveryStep:
+def _content_matches(path: str, operation: OperationRecord) -> bool:
+    """True when no hash was recorded, or the file hashes to the recorded one."""
+    expected = operation.content_sha256
+    if expected is None:
+        return True
+    try:
+        digest = sha256_of_file(
+            path,
+            expected_size=operation.size_bytes,
+            expected_modified_ns=operation.modified_ns,
+            expected_file_id=operation.file_id,
+        )
+    except (HashVerificationError, OSError, ValueError):
+        return False
+    return digest == expected
+
+
+def _undo_unresolved(operation: OperationRecord, verify_hashes: bool = False) -> RecoveryStep:
     """An undo was journaled but its outcome was never recorded.
 
     The file's current location is verified against the recorded identity
@@ -180,6 +234,8 @@ def _undo_unresolved(operation: OperationRecord) -> RecoveryStep:
         except OSError:
             continue
         if operation.file_id is None or file_identity(stats, path) == operation.file_id:
+            if verify_hashes and not _content_matches(path, operation):
+                continue
             verified_at = label
             break
     if verified_at == "original":

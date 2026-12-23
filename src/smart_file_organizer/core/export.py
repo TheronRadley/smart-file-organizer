@@ -61,6 +61,8 @@ HISTORY_COLUMNS = (
     "error",
     "undo_status",
     "undo_error",
+    "content_sha256",
+    "hash_verified",
 )
 
 SCAN_COLUMNS = (
@@ -121,6 +123,8 @@ def history_export(history: HistoryRepository, *, limit: int | None = None) -> E
                     "error": operation.error or "",
                     "undo_status": operation.undo_status or "",
                     "undo_error": operation.undo_error or "",
+                    "content_sha256": operation.content_sha256 or "",
+                    "hash_verified": int(operation.hash_verified),
                 }
             )
     return Export(

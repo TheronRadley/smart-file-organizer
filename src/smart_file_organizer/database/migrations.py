@@ -57,6 +57,16 @@ MIGRATIONS: tuple[tuple[int, tuple[str, ...]], ...] = (
             "CREATE INDEX idx_scans_created ON scans(created_at)",
         ),
     ),
+    (
+        # Optional content-hash verification: the SHA-256 recorded for a move
+        # made with verification on, and whether the destination was checked
+        # against it. Existing rows keep NULL / 0 (no hash was recorded).
+        2,
+        (
+            "ALTER TABLE operations ADD COLUMN content_sha256 TEXT",
+            "ALTER TABLE operations ADD COLUMN hash_verified INTEGER NOT NULL DEFAULT 0",
+        ),
+    ),
 )
 
 SCHEMA_VERSION = MIGRATIONS[-1][0]
