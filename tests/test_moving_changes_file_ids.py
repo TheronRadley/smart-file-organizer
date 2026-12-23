@@ -32,7 +32,9 @@ class Crash(BaseException):
 
 def _location_id(stats: os.stat_result, path: Path | str | None = None) -> str:
     assert path is not None
-    folder = zlib.crc32(os.fsencode(os.path.dirname(path)))
+    if not stats.st_ino:  # A Windows directory listing leaves the ID out.
+        stats = os.lstat(path)
+    folder = zlib.crc32(os.fsencode(os.path.normcase(os.path.dirname(os.path.abspath(path)))))
     return f"{stats.st_dev}:{folder}-{stats.st_ino}"
 
 

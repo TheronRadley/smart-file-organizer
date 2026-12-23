@@ -180,6 +180,10 @@ def test_ordinary_names_are_not_flagged(name: str) -> None:
 
 def test_sharing_violation_is_not_reported_as_missing_rights() -> None:
     error = PermissionError(13, "The process cannot access the file")
+    # Windows does not say which it was when a file is opened, so neither does the message.
+    unknown = "Access denied, or in use by another program" if os.name == "nt" else "Access denied"
+    assert describe_os_error(error) == unknown
+    error.winerror = 5
     assert describe_os_error(error) == "Access denied"
     error.winerror = 32
     assert describe_os_error(error) == "In use by another program"
