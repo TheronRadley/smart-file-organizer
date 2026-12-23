@@ -1,109 +1,77 @@
-# Windows safety checklist (manual)
+# Windows safety checklist
 
-These checks supplement CI's source startup and packaged preview/apply/undo smoke tests. Run
-them on a Windows 10/11 desktop before a release. Report unexpected file changes through
-GitHub's private security advisory.
+These checks use real Windows behavior: file locks, junctions, device names, removable drives, a network
+share and killed processes. Most of them run automatically. A short list at the end needs a person.
 
-Core tests run on Ubuntu, macOS and Windows in CI. This checklist adds real-volume behavior,
-desktop interactions, and abrupt shutdown that the automated smoke does not cover.
+Report unexpected file changes through GitHub's private security advisory.
 
-## Preparation
+## Automated part
 
-1. Install the packaged build (`SmartFileOrganizer.exe`) rather than running from source,
-   so the frozen executable and its bundled Tcl/Tk are what you test.
-2. Create a scratch folder, for example `C:\SFO-Test`, with a mix of files: a few
-   documents, images, an archive, a file with a long name (200+ characters), a file with
-   spaces and Unicode in its name, an empty file, and a file larger than 4 GB if the disk
-   allows it.
-3. Start the app with `SFO_DATA_DIR` set to a separate scratch profile so you can inspect
-   `history.sqlite3`, `settings.json` and `app.log` afterwards.
+The **Windows build** workflow runs it on every pull request, on Windows Server 2022, Windows Server
+2025 and Windows 11 (Arm). It installs the app with the installer built from that commit, creates scratch
+disks and a network share, and posts the record as a comment on the pull request. A skipped or failed
+check is never shown as *Passed*.
 
-## 1. Stop during a scan
+| Section | What is checked |
+| --- | --- |
+| 1. Stop during a scan | Ten stops during a scan of 20,000 files: monitoring stops alone, Start cannot create a second watcher, nothing moves, and the window stays responsive |
+| 2. Shutdown during a move | The process is killed at three points of a batch and of its undo, and the window is closed during a batch. Every file is in exactly one place, and the batch can be resumed and undone |
+| 3. Occupied destinations | A locked file with the same name is not touched, and the new file is renamed or skipped by rule. A locked source stays put until it is released |
+| 4. Junctions and symbolic links | Links inside the folder are counted and never followed. A category folder that is a junction is refused, even if it is swapped in after approval |
+| 5. Unusual file names | Spaces, Unicode, emoji and 200+ characters move and undo intact. Trailing dots or spaces and device names are reported and left alone. A destination past the path limit is refused |
+| 6. Removable and network volumes | On FAT32, exFAT and SMB: organize, verify, undo, export, and resume after a crash. An occupied name is never overwritten, and there is no copy-and-delete fallback. FAT32 and exFAT batches can be undone after the drive was unplugged |
+| 7. Recovery from History | Resume and Undo from the History page, refusal of changed files, retry after a lock is released, plain-language reasons, and matching CSV and JSON exports |
+| 8. Interface and lifecycle | Every page, scan, cancel, monitoring, both themes and closing work without a traceback. The installed app closes without leaving a process behind |
 
-- [ ] Add a large folder (tens of thousands of files) to Automation, enable **Organize
-      automatically**, press **Start**, and press **Stop** while the activity log still
-      shows scanning.
-- [ ] Expected: the status changes to *Stopping* and then to *Stopped* on its own; the UI stays
-      responsive. A file operation already in progress may finish. Pressing **Start monitoring**
-      again while *Stopping* does not create a second watcher.
-- [ ] Repeat ten times; confirm the folder count in History does not grow unexpectedly and
-      that no file appears in two places.
+The tests are in `tests/test_windows_checklist.py`; some of sections 2, 7 and 8 are in `tests/test_resume.py`,
+`tests/test_gui_workflows.py` and `tests/test_startup_smoke.py`. To run them on your own machine,
+from an administrator PowerShell (creating disks and a share needs it):
 
-## 2. Shutdown during a move
+```powershell
+.\scripts\checklist_volumes.ps1 | ForEach-Object { $name, $value = $_ -split "=", 2; Set-Item "env:$name" $value }
+python scripts/windows_checklist.py --packaged "$env:LOCALAPPDATA\Programs\Smart File Organizer\SmartFileOrganizer.exe"
+.\scripts\checklist_volumes.ps1 -Remove
+```
 
-- [ ] Start an organize batch over a folder with many large files and close the application
-      (window close button) while files are still moving. If needed, end the process from
-      Task Manager to simulate a crash.
-- [ ] A cooperative close marks the batch cancelled when applicable. After a forced exit and
-      restart, unfinished operations appear under **Recovery guidance…** even if their batch
-      was previously finalized. Check both locations and the verification status for each file.
-- [ ] Verify no file was lost: every file is at its original location, its new location, or
-      both - and never nowhere.
+The record is written to `checklist-record.md`. All tests use scratch folders and a scratch profile.
 
-## 3. Occupied destinations
+### Latest record
 
-- [ ] In the destination folder, open a file in an editor and hold the lock, then organize a
-      folder containing a file with the same name.
-- [ ] Expected: the incoming file is renamed (`name (2).ext`) or skipped per the collision
-      rule; the locked file's contents are unchanged.
-- [ ] With the collision rule set to *skip*, confirm the incoming file is left in place and
-      reported as skipped.
+23 December 2026, app version `0.1.0.dev0`, commit `e5efdfe`:
 
-## 4. Junctions and symbolic links
+| Windows | Build | Processor | Result |
+| --- | --- | --- | --- |
+| Windows 11 Enterprise 25H2 | 26200.10251 | ARM64, running the x64 app | All 23 checks passed |
+| Windows Server 2025 24H2 | 26100.34034 | x64 | All 23 checks passed |
+| Windows Server 2022 21H2 | 20348.6019 | x64 | All 23 checks passed |
 
-- [ ] Create a junction inside the scanned folder pointing outside it
-      (`mklink /J C:\SFO-Test\junction C:\Windows\Temp`) and a symbolic link to a file
-      outside it (`mklink C:\SFO-Test\link.txt C:\outside.txt`).
-- [ ] Expected: both are counted as skipped links and never followed; nothing outside
-      `C:\SFO-Test` is created, moved or deleted.
-- [ ] Make a destination *category folder* a junction pointing outside, then organize.
-      Expected: the operation is refused with "Destination folder is blocked by a file or
-      link" and nothing is written through the junction.
+The first automated run, on the same day, failed on all three. It found that Undo was always refused on
+FAT32 and exFAT, that a background thread could wait for the window forever, and that the reason
+given for a file in use was wrong when content verification was on. All three are fixed; see the
+[changelog](../CHANGELOG.md).
 
-## 5. Unusual file names
+The manual part below has not been done yet.
 
-- [ ] Organize files whose names contain spaces, Unicode, emoji, trailing dots or spaces,
-      reserved device names (`CON.txt`, `NUL`), very long names and paths near the 260
-      character limit.
-- [ ] Expected: each file is moved intact or reported with a clear reason. No name is
-      silently truncated, and no file ends up in the wrong folder.
+## Manual part
 
-## 6. Removable and network volumes
+The automated part uses virtual disks, a share on the same machine, and no human eyes. Do these checks
+on a Windows desktop before a release, with a scratch folder and copies of files.
 
-- [ ] Repeat a small organize on a FAT32/exFAT USB stick, and on a network share (SMB).
-- [ ] Expected on Windows: files are moved using the non-replacing rename and never
-      overwrite an existing file. If a move fails, the source is still there and the
-      failure reason is shown in History.
-- [ ] If the volume refuses a safe same-volume rename or directory identity cannot be verified,
-      confirm the source is unchanged. Confirm the app does not fall back to copy/delete.
+- [ ] **Windows 10.** Hosted test machines do not offer it. Run the automated part there.
+- [ ] **Installer window.** Run it by double-clicking. The license, the choice between *me only* and *all
+      users*, the shortcut option and the final launch read correctly. Start it again while the app is open:
+      it asks you to close the app.
+- [ ] **Physical USB stick.** Organize a few files on it, unplug it, plug it back in, and undo.
+- [ ] **USB stick unplugged during a move.** Use files you can lose: Windows itself can damage a file or the
+      drive's file system here. Plug it back in, open History and press **Resume batch…**. Every file is
+      moved, still at its original location, or listed as uncertain.
+- [ ] **Network share on another machine.** Organize and undo a few files. Then disconnect the network
+      during a batch and check the result as above.
+- [ ] **A file larger than 4 GB**, with content verification on. The window stays responsive, and
+      **Cancel apply** works while the file is being read.
+- [ ] **Appearance.** Every page in both themes, at 100% and at 150% or 200% display scaling. No text is
+      cut off, and every button can be reached.
+- [ ] **Exports.** Open an exported CSV in Excel: names with accents and emoji are correct.
 
-## 7. Recovery from History
-
-- [ ] For every failure produced above, open History, select the batch and confirm the
-      *Error / reason* column explains it without a stack trace.
-- [ ] Confirm **Undo** reverses a completed batch, refuses a batch whose files changed
-      afterwards (changing nothing at preflight), and can retry remaining recorded moves after
-      you resolve the cause of a partial restore. Check Recovery for any unresolved restore.
-- [ ] Export the history to CSV and to JSON and confirm both open correctly and show the
-      same operations, including non-ASCII paths. Pick an existing report and decline the
-      replacement prompt; it must be unchanged.
-
-## 8. Interface and lifecycle
-
-- [ ] Walk every page, start and cancel a scan, start and stop monitoring, switch the theme,
-      and close the window. Expected: no crash, no frozen window, and no modal dialog left
-      behind. `app.log` must contain no unhandled traceback.
-- [ ] Confirm monitoring stops when the window is closed (no `SmartFileOrganizer.exe`
-      process remains in Task Manager).
-
-## Recording a run
-
-Note the Windows build, the application version, the date, and the outcome of each item.
-Where an item fails, keep `app.log` and the history database and report them privately.
-
-## Automated safety coverage
-
-CI covers destination collisions at publication, stale approvals and reconfiguration, an in-place
-source edit while journaling, protected data directories, unresolved move history, and shutdown
-coordination. Manual testing should focus on real Windows junctions, file locks and filesystem
-semantics not reproduced in fixtures.
+Record the Windows build, the app version, the date and the outcome of each item. If one fails, keep
+`app.log` and the history database, and report them privately.

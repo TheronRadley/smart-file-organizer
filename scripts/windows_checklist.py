@@ -83,7 +83,7 @@ def environment() -> dict[str, str]:
     return {
         "Date": datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"),
         "Windows": _windows_version(),
-        "Processor": f"{os.environ.get('RUNNER_ARCH') or platform.machine()} (Python build: {sysconfig.get_platform()})",
+        "Processor": f"{os.environ.get('RUNNER_ARCH') or platform.machine()} (Python: {sysconfig.get_platform()})",
         "Application": f"{__version__}, commit {commit[:12]}",
     }
 
