@@ -162,6 +162,7 @@ class OperationOutcome:
     reason: str
     size: int
     history_recorded: bool = True
+    content_verified: bool | None = None  # None when no content check ran or finished
 
 
 @dataclass
@@ -177,6 +178,11 @@ class BatchOutcome:
     @property
     def needs_recovery(self) -> bool:
         return any(not item.history_recorded for item in self.outcomes)
+
+    @property
+    def content_mismatches(self) -> int:
+        """Moved files whose content no longer matched the hash taken before the move."""
+        return sum(1 for item in self.outcomes if item.content_verified is False)
 
     def count(self, status: str) -> int:
         return sum(1 for outcome in self.outcomes if outcome.status == status)
@@ -208,6 +214,19 @@ class BatchRecord:
     operation_count: int = 0
     root_identity: str | None = None
     needs_recovery: bool = False
+    planned_count: int = 0  # approved moves that were never started
+
+
+@dataclass(frozen=True)
+class PlannedMove:
+    """An approved move that is still waiting to run; ``id`` is None until journaled."""
+
+    source_path: str
+    destination_path: str
+    size_bytes: int
+    modified_ns: int
+    file_id: str | None
+    id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -226,6 +245,8 @@ class OperationRecord:
     undo_status: str | None
     undo_error: str | None
     undone_at: float | None
+    content_hash: str | None = None  # SHA-256 taken just before the move, when enabled
+    content_verified: bool | None = None  # whether the moved file still matched that hash
 
 
 @dataclass(frozen=True)

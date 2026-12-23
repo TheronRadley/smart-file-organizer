@@ -47,7 +47,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          python -m pytest -q --ignore=tests/test_startup_smoke.py 2>&1 | tee pytest-output.txt
+          python -m pytest -q --ignore=tests/test_startup_smoke.py --ignore=tests/test_gui_workflows.py 2>&1 | tee pytest-output.txt
 
       # The core tests never import tkinter, so a broken window would only show
       # up here. Windows runners have a desktop session, so a skip is a failure:
@@ -59,7 +59,7 @@ jobs:
           SFO_REQUIRE_GUI: "1"
         run: |
           set -o pipefail
-          python -m pytest tests/test_startup_smoke.py -v -rs 2>&1 | tee pytest-output.txt
+          python -m pytest tests/test_startup_smoke.py tests/test_gui_workflows.py -v -rs 2>&1 | tee pytest-output.txt
 
       - name: Share failure details on the pull request
         if: failure() && github.event_name == 'pull_request'

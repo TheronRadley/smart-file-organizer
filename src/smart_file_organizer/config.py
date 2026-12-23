@@ -93,6 +93,7 @@ class Settings:
     watch_auto_apply: bool = False
     watch_recursive: bool = False
     watch_interval_seconds: int = 5
+    verify_content: bool = False
     theme: str = "dark"
 
 

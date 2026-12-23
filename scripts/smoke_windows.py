@@ -44,7 +44,7 @@ def main() -> int:
                 print(log.read_text(encoding="utf-8", errors="replace"))
             raise SystemExit(f"Packaged smoke test failed: {exc}") from exc
     # The temporary folder has now been removed.
-    print("Packaged startup, navigation, preview, apply, and undo passed.")
+    print("Packaged startup, navigation, preview, cancel, resume, verify, and undo passed.")
     return 0
 
 

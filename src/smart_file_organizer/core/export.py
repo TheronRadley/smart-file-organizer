@@ -61,6 +61,8 @@ HISTORY_COLUMNS = (
     "error",
     "undo_status",
     "undo_error",
+    "content_sha256",
+    "content_verified",
 )
 
 SCAN_COLUMNS = (
@@ -100,19 +102,24 @@ class Export:
 
 
 def history_export(history: HistoryRepository, *, limit: int | None = None) -> Export:
-    """One row per recorded operation, newest batch first."""
+    """One row per recorded operation and per approved move that never started, newest batch first."""
     batches = history.list_batches(limit)
     rows: list[dict[str, Any]] = []
+    operations = 0
     for batch in batches:
+        common = {
+            "batch_id": batch.id,
+            "batch_kind": batch.kind,
+            "batch_status": batch.status,
+            "root": batch.root_path,
+            "started": _timestamp(batch.created_at),
+            "finished": _timestamp(batch.finished_at),
+        }
         for operation in history.list_operations(batch.id):
+            operations += 1
             rows.append(
                 {
-                    "batch_id": batch.id,
-                    "batch_kind": batch.kind,
-                    "batch_status": batch.status,
-                    "root": batch.root_path,
-                    "started": _timestamp(batch.created_at),
-                    "finished": _timestamp(batch.finished_at),
+                    **common,
                     "operation": operation.op_type,
                     "source": operation.source_path or "",
                     "destination": operation.destination_path or "",
@@ -121,13 +128,27 @@ def history_export(history: HistoryRepository, *, limit: int | None = None) -> E
                     "error": operation.error or "",
                     "undo_status": operation.undo_status or "",
                     "undo_error": operation.undo_error or "",
+                    "content_sha256": operation.content_hash or "",
+                    "content_verified": "" if operation.content_verified is None else operation.content_verified,
+                }
+            )
+        for planned in history.list_planned(batch.id):
+            rows.append(
+                {
+                    **dict.fromkeys(HISTORY_COLUMNS, ""),
+                    **common,
+                    "operation": "move",
+                    "source": planned.source_path,
+                    "destination": planned.destination_path,
+                    "size_bytes": planned.size_bytes if planned.size_bytes is not None else "",
+                    "status": "not started",
                 }
             )
     return Export(
         kind="history",
         columns=HISTORY_COLUMNS,
         rows=tuple(rows),
-        summary={"batches": len(batches), "operations": len(rows)},
+        summary={"batches": len(batches), "operations": operations, "not_started": len(rows) - operations},
     )
 
 

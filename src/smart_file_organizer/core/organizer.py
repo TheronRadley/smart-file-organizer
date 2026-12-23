@@ -12,7 +12,10 @@ Workflow:
 
 Each file is moved individually. The filesystem cannot provide a multi-file
 transaction, so a batch can end partially applied; outcomes are recorded
-or left pending for recovery if its outcome could not be written.
+or left pending for recovery if its outcome could not be written. The whole
+approved list is journaled before the first move, so
+:mod:`~smart_file_organizer.core.resume` can finish what a crash or a
+cancellation left undone.
 """
 
 from __future__ import annotations
@@ -20,7 +23,8 @@ from __future__ import annotations
 import logging
 import os
 import stat
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -43,6 +47,7 @@ from smart_file_organizer.core.boundary import (
 from smart_file_organizer.core.cancellation import Cancellation
 from smart_file_organizer.core.classifier import Classifier
 from smart_file_organizer.core.fileops import MoveCancelled, SourceChangedError, move_no_overwrite
+from smart_file_organizer.core.hashing import HashCancelled, hash_file_at
 from smart_file_organizer.core.history import HistoryRepository
 from smart_file_organizer.core.models import (
     BATCH_ORGANIZE,
@@ -58,6 +63,7 @@ from smart_file_organizer.core.models import (
     FileEntry,
     OperationOutcome,
     OrganizePlan,
+    PlannedMove,
     PlannedOperation,
     ScanResult,
 )
@@ -79,6 +85,26 @@ CANCELLED_REASON = "Cancelled before this file was processed"
 BUSY_REASON = "Another file operation is already running for this folder; nothing was moved"
 DESTINATION_RACE_REASON = "Destination was created by another program during the batch; skipped"
 DESTINATION_CHANGED_REASON = "The approved destination is occupied; rebuild the preview before moving this file"
+CONTENT_MISMATCH_REASON = (
+    "Moved, but its content no longer matches the SHA-256 taken before the move; another program changed it"
+)
+
+
+@dataclass(frozen=True)
+class JournalSlot:
+    """Where one operation already lives in the journal.
+
+    ``planned_id`` is its row on the waiting list; ``operation_id`` is an earlier
+    unresolved attempt that a resume retries in place. Both are None for a move
+    that was never journaled in advance (unattended automatic moves).
+    """
+
+    planned_id: int | None = None
+    operation_id: int | None = None
+    resumed: bool = False
+
+
+_NEW_OPERATION = JournalSlot()
 
 
 def destination_folder_for(entry: FileEntry, organize_by: str, classifier: Classifier) -> str:
@@ -267,12 +293,15 @@ def execute_plan(
     progress: ProgressCallback | None = None,
     kind: str = BATCH_ORGANIZE,
     exact_destinations: bool = True,
+    verify_content: bool = False,
 ) -> BatchOutcome:
     """Apply (or dry-run) the selected operations of ``plan``.
 
     ``selected`` holds operation indices; None means every operation. Dry runs
     validate the preview but never create folders, move files or write history.
     Disable ``exact_destinations`` only for unattended, explicitly opted-in moves.
+    ``verify_content`` reads each file twice: it records a SHA-256 before the move
+    and compares the moved file with it.
     """
     if not dry_run and history is None:
         raise ValueError("A history repository is required when changes are applied")
@@ -289,6 +318,7 @@ def execute_plan(
             progress=progress,
             kind=kind,
             exact_destinations=exact_destinations,
+            verify_content=verify_content,
         )
 
     with operation_lock(plan.root) as acquired:
@@ -318,6 +348,7 @@ def execute_plan(
             progress=progress,
             kind=kind,
             exact_destinations=exact_destinations,
+            verify_content=verify_content,
         )
 
 
@@ -331,31 +362,86 @@ def _execute_plan(
     progress: ProgressCallback | None,
     kind: str,
     exact_destinations: bool,
+    verify_content: bool,
 ) -> BatchOutcome:
     batch_id: str | None = None
+    slots: list[JournalSlot] = []
     if not dry_run and operations and history is not None:
-        batch_id = history.create_batch(kind, plan.root, root_identity=plan.root_identity)
-    outcome = BatchOutcome(root=plan.root, dry_run=dry_run, batch_id=batch_id)
-
-    total = len(operations)
-    for position, operation in enumerate(operations, start=1):
-        if cancel_event is not None and cancel_event.is_set():
-            outcome.cancelled = True
-            for remaining in operations[position - 1 :]:
-                outcome.outcomes.append(_record_skip(remaining, CANCELLED_REASON, history, batch_id))
-            break
-        result = _apply_operation(operation, plan, dry_run, history, batch_id, exact_destinations, cancel_event)
-        outcome.outcomes.append(result)
-        if result.reason == CANCELLED_REASON:
-            outcome.cancelled = True
-        if progress is not None:
-            progress(position, total)
-
+        # Unattended moves are rediscovered by the next poll, which also re-checks that the
+        # files are stable, so only moves a person approved are queued for a later resume.
+        planned = [_planned_move(op) for op in operations if op.status == STATUS_READY] if exact_destinations else []
+        batch_id = history.create_batch(
+            kind, plan.root, root_identity=plan.root_identity, planned=[move for move in planned if move is not None]
+        )
+        waiting = {move.source_path: move.id for move in history.list_planned(batch_id)} if planned else {}
+        slots = [JournalSlot(planned_id=waiting.get(str(op.source))) for op in operations]
+    outcome = run_operations(
+        plan,
+        operations,
+        slots,
+        history=history,
+        batch_id=batch_id,
+        dry_run=dry_run,
+        cancel_event=cancel_event,
+        progress=progress,
+        exact_destinations=exact_destinations,
+        verify_content=verify_content,
+    )
     if batch_id is not None and history is not None:
         try:
             history.finish_batch(batch_id, _batch_status(outcome), _summary(outcome))
         except Exception:
             logger.exception("Could not finalize batch %s in history; outcomes are still reported", batch_id)
+    return outcome
+
+
+def _planned_move(operation: PlannedOperation) -> PlannedMove | None:
+    if operation.destination is None:
+        return None
+    return PlannedMove(
+        source_path=str(operation.source),
+        destination_path=str(operation.destination),
+        size_bytes=operation.size,
+        modified_ns=operation.modified_ns,
+        file_id=operation.file_id,
+    )
+
+
+def run_operations(
+    plan: OrganizePlan,
+    operations: Sequence[PlannedOperation],
+    slots: Sequence[JournalSlot],
+    *,
+    history: HistoryRepository | None,
+    batch_id: str | None,
+    dry_run: bool = False,
+    cancel_event: Cancellation | None = None,
+    progress: ProgressCallback | None = None,
+    exact_destinations: bool = True,
+    verify_content: bool = False,
+) -> BatchOutcome:
+    """Validate, journal and move each operation in turn. The caller holds the folder's lock.
+
+    New batches and resumed ones share this loop, so a resumed move passes exactly
+    the checks that a first attempt does.
+    """
+    outcome = BatchOutcome(root=plan.root, dry_run=dry_run, batch_id=batch_id)
+    slots = slots or [_NEW_OPERATION] * len(operations)
+    total = len(operations)
+    for position, (operation, slot) in enumerate(zip(operations, slots, strict=True), start=1):
+        if cancel_event is not None and cancel_event.is_set():
+            outcome.cancelled = True
+            for remaining, remaining_slot in zip(operations[position - 1 :], slots[position - 1 :], strict=True):
+                outcome.outcomes.append(_record_skip(remaining, CANCELLED_REASON, history, batch_id, remaining_slot))
+            break
+        result = _apply_operation(
+            operation, plan, dry_run, history, batch_id, exact_destinations, cancel_event, slot, verify_content
+        )
+        outcome.outcomes.append(result)
+        if result.reason == CANCELLED_REASON:
+            outcome.cancelled = True
+        if progress is not None:
+            progress(position, total)
     return outcome
 
 
@@ -371,6 +457,8 @@ def _batch_status(outcome: BatchOutcome) -> str:
 
 def _summary(outcome: BatchOutcome) -> str:
     summary = f"{outcome.success_count} moved, {outcome.skipped_count} skipped, {outcome.failed_count} failed"
+    if outcome.content_mismatches:
+        summary += f", {outcome.content_mismatches} changed during the move"
     return f"{summary}. Check Recovery guidance." if outcome.needs_recovery else summary
 
 
@@ -379,21 +467,31 @@ def _record_skip(
     reason: str,
     history: HistoryRepository | None,
     batch_id: str | None,
+    slot: JournalSlot,
+    status: str = STATUS_SKIPPED,
 ) -> OperationOutcome:
+    """Record a file that was not moved. A cancelled one stays on the waiting list."""
     destination = str(operation.destination) if operation.destination else None
+    cancelled = reason == CANCELLED_REASON
     if history is not None and batch_id is not None:
-        history.record_operation(
-            batch_id,
-            OP_MOVE,
-            source=str(operation.source),
-            destination=destination,
-            size=operation.size,
-            modified_ns=operation.modified_ns,
-            file_id=operation.file_id,
-            status=STATUS_SKIPPED,
-            error=reason,
-        )
-    return OperationOutcome(operation.index, str(operation.source), destination, STATUS_SKIPPED, reason, operation.size)
+        if slot.resumed and cancelled:
+            pass  # The journal already describes this file; another "cancelled" row would add nothing.
+        elif slot.operation_id is not None:
+            history.update_operation(slot.operation_id, status, error=reason)
+        else:
+            history.record_operation(
+                batch_id,
+                OP_MOVE,
+                source=str(operation.source),
+                destination=destination,
+                size=operation.size,
+                modified_ns=operation.modified_ns,
+                file_id=operation.file_id,
+                status=status,
+                error=reason,
+                planned_id=None if cancelled else slot.planned_id,
+            )
+    return OperationOutcome(operation.index, str(operation.source), destination, status, reason, operation.size)
 
 
 def _apply_operation(
@@ -404,16 +502,18 @@ def _apply_operation(
     batch_id: str | None,
     exact_destinations: bool,
     cancel_event: Cancellation | None,
+    slot: JournalSlot,
+    verify_content: bool,
 ) -> OperationOutcome:
     if operation.status != STATUS_READY or operation.destination is None:
-        return _record_skip(operation, operation.reason or "Not eligible", history, batch_id)
+        return _record_skip(operation, operation.reason or "Not eligible", history, batch_id, slot)
 
     if refusal := check_source(operation, plan.root):
-        return _record_skip(operation, refusal, history, batch_id)
+        return _record_skip(operation, refusal, history, batch_id, slot)
     target = operation.destination
     destination_dir = plan.root / operation.destination_folder
     if not operation.destination_folder or target.parent != destination_dir or not target.name:
-        return _record_skip(operation, "Destination does not match the preview's folder", history, batch_id)
+        return _record_skip(operation, "Destination does not match the preview's folder", history, batch_id, slot)
     try:
         if len(destination_dir.relative_to(plan.root).parts) != 1:
             raise BoundaryError("Destination must be directly in the selected folder", destination_dir)
@@ -425,11 +525,11 @@ def _apply_operation(
         writable_parts(target, plan.root)
         if os.path.lexists(target):
             if exact_destinations or plan.collision_strategy == COLLISION_SKIP:
-                return _record_skip(operation, DESTINATION_CHANGED_REASON, history, batch_id)
+                return _record_skip(operation, DESTINATION_CHANGED_REASON, history, batch_id, slot)
             target = _next_free_name(target)
     except (OSError, ValueError) as exc:
         reason = describe_os_error(exc) if isinstance(exc, OSError) else str(exc)
-        return _record_skip(operation, reason, history, batch_id)
+        return _record_skip(operation, reason, history, batch_id, slot)
 
     if dry_run:
         return OperationOutcome(
@@ -438,7 +538,25 @@ def _apply_operation(
 
     assert history is not None and batch_id is not None
     if cancel_event is not None and cancel_event.is_set():
-        return _record_skip(operation, CANCELLED_REASON, history, batch_id)
+        return _record_skip(operation, CANCELLED_REASON, history, batch_id, slot)
+    content_hash: str | None = None
+    if verify_content:
+        # Before any folder is created, so an unreadable file leaves nothing behind.
+        try:
+            content_hash = hash_file_at(
+                operation.source,
+                expected_size=operation.size,
+                expected_modified_ns=operation.modified_ns,
+                expected_identity=operation.file_id,
+                cancel_event=cancel_event,
+            )
+        except HashCancelled:
+            return _record_skip(operation, CANCELLED_REASON, history, batch_id, slot)
+        except SourceChangedError as exc:
+            return _record_skip(operation, describe_os_error(exc), history, batch_id, slot)
+        except OSError as exc:
+            reason = f"Its content could not be read, so it was not moved: {describe_os_error(exc)}"
+            return _record_skip(operation, reason, history, batch_id, slot, STATUS_FAILED)
     try:
         if destination_id is None:
             with bound_directory(plan.root, plan.root, root_identity=root_id) as parent:
@@ -463,22 +581,35 @@ def _apply_operation(
         with bound_directory(operation.source.parent, plan.root, root_identity=root_id) as source_parent:
             source_parent_id = source_parent.identity
     except OSError as exc:
-        return _record_skip(operation, f"Could not verify folders: {describe_os_error(exc)}", history, batch_id)
+        return _record_skip(operation, f"Could not verify folders: {describe_os_error(exc)}", history, batch_id, slot)
 
-    operation_id = history.record_operation(
-        batch_id,
-        OP_MOVE,
-        source=str(operation.source),
-        destination=str(target),
-        size=operation.size,
-        modified_ns=operation.modified_ns,
-        file_id=operation.file_id,
-        status=STATUS_PENDING,
-    )
+    if slot.operation_id is not None:
+        operation_id = slot.operation_id
+        history.update_operation(operation_id, STATUS_PENDING, destination=str(target), content_hash=content_hash)
+    else:
+        operation_id = history.record_operation(
+            batch_id,
+            OP_MOVE,
+            source=str(operation.source),
+            destination=str(target),
+            size=operation.size,
+            modified_ns=operation.modified_ns,
+            file_id=operation.file_id,
+            status=STATUS_PENDING,
+            content_hash=content_hash,
+            planned_id=slot.planned_id,
+        )
+    # A move cancelled after this point never ran, so it goes back on the waiting list it came from.
+    requeue = slot.planned_id is not None or slot.operation_id is not None
+
+    def cancelled() -> OperationOutcome:
+        return _write_move_result(
+            history, operation_id, operation, target, STATUS_SKIPPED, CANCELLED_REASON, requeue=requeue
+        )
 
     try:
         if cancel_event is not None and cancel_event.is_set():
-            return _write_move_result(history, operation_id, operation, target, STATUS_SKIPPED, CANCELLED_REASON)
+            return cancelled()
         move_no_overwrite(
             operation.source,
             target,
@@ -492,7 +623,7 @@ def _apply_operation(
             cancel_event=cancel_event,
         )
     except MoveCancelled:
-        return _write_move_result(history, operation_id, operation, target, STATUS_SKIPPED, CANCELLED_REASON)
+        return cancelled()
     except (BoundaryError, SourceChangedError) as exc:
         return _write_move_result(history, operation_id, operation, target, STATUS_SKIPPED, describe_os_error(exc))
     except FileExistsError:
@@ -500,7 +631,37 @@ def _apply_operation(
     except OSError as exc:
         logger.warning("Move of %s failed: %s", operation.source.name, exc)
         return _write_move_result(history, operation_id, operation, target, STATUS_FAILED, describe_os_error(exc))
-    return _write_move_result(history, operation_id, operation, target, STATUS_SUCCESS)
+    # The outcome is journaled before the second read: a long check must not widen the
+    # window in which a crash would leave a completed move unrecorded.
+    result = _write_move_result(history, operation_id, operation, target, STATUS_SUCCESS)
+    if content_hash is None or not result.history_recorded:
+        return result
+    return _confirm_content(history, operation_id, result, target, content_hash, cancel_event)
+
+
+def _confirm_content(
+    history: HistoryRepository,
+    operation_id: int,
+    result: OperationOutcome,
+    target: Path,
+    content_hash: str,
+    cancel_event: Cancellation | None,
+) -> OperationOutcome:
+    """Compare the moved file with its recorded hash. The move itself is already final."""
+    try:
+        verified = hash_file_at(target, cancel_event=cancel_event) == content_hash
+    except HashCancelled:
+        return replace(result, reason="Moved; the content check was cancelled")
+    except SourceChangedError:
+        verified = False
+    except OSError as exc:
+        return replace(result, reason=f"Moved; the content check could not read it: {describe_os_error(exc)}")
+    reason = "" if verified else CONTENT_MISMATCH_REASON
+    try:
+        history.set_content_result(operation_id, verified, reason or None)
+    except Exception:
+        logger.exception("Could not record the content check for operation %d", operation_id)
+    return replace(result, reason=reason, content_verified=verified)
 
 
 def _write_move_result(
@@ -510,9 +671,11 @@ def _write_move_result(
     target: Path,
     status: str,
     reason: str = "",
+    *,
+    requeue: bool = False,
 ) -> OperationOutcome:
     try:
-        history.update_operation(operation_id, status, destination=str(target), error=reason or None)
+        history.update_operation(operation_id, status, destination=str(target), error=reason or None, requeue=requeue)
     except Exception:
         logger.exception("Could not record the move outcome for %s", operation.source.name)
         warning = "Could not record this outcome; check Recovery guidance in History"

@@ -59,6 +59,7 @@ class WatchConfig:
     disabled_categories: frozenset[str] = frozenset()
     interval_seconds: float = 5.0
     stable_seconds: float = 10.0
+    verify_content: bool = False
 
     @classmethod
     def from_settings(cls, settings: Settings) -> WatchConfig:
@@ -74,6 +75,7 @@ class WatchConfig:
             ),
             disabled_categories=frozenset(settings.disabled_categories),
             interval_seconds=float(settings.watch_interval_seconds),
+            verify_content=settings.verify_content,
         )
 
 
@@ -349,6 +351,7 @@ class FolderWatcher:
             cancel_event=cancel,
             kind=BATCH_WATCH,
             exact_destinations=exact_destinations,
+            verify_content=rules.config.verify_content,
         )
         results = {result.index: result for result in outcome.outcomes}
         with self._lock:
@@ -369,6 +372,8 @@ class FolderWatcher:
             f"Organized {outcome.success_count} file(s), "
             f"skipped {outcome.skipped_count}, failed {outcome.failed_count}."
         )
+        if outcome.content_mismatches:
+            self._log(f"{outcome.content_mismatches} file(s) changed during the move. See History.")
         if outcome.needs_recovery:
             self._log("Some outcomes could not be recorded. Check Recovery guidance in History.")
         return outcome
