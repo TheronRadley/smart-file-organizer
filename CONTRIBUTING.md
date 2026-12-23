@@ -31,12 +31,14 @@ CI runs the core checks on Windows, Linux, and macOS, plus:
 
 - a GUI startup smoke test on Windows (`tests/test_startup_smoke.py`, with `SFO_REQUIRE_GUI=1`
   so a missing desktop session fails instead of skipping);
-- a Windows package build and packaged preview/apply/undo smoke test; run the same steps locally
-  with `python scripts/build_windows.py` and `python scripts/smoke_windows.py` on Windows;
+- a Windows build of the app and the installer, with tests of both; the same scripts run locally on
+  Windows, see the [README](README.md#building-the-windows-executable-and-installer);
+- the [Windows safety checklist](docs/WINDOWS_SAFETY_CHECKLIST.md) on three Windows versions, posted as
+  a comment on the pull request;
 - `pip-audit` over the pinned dependencies.
 
-Before a release, run the remaining desktop and real-volume checks in the
-[Windows safety checklist](docs/WINDOWS_SAFETY_CHECKLIST.md).
+Before a release, follow [docs/RELEASING.md](docs/RELEASING.md), including the manual part of the
+checklist.
 
 ## Guidelines
 

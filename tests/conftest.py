@@ -6,6 +6,7 @@ reads or writes a real user profile or a real user folder.
 
 from __future__ import annotations
 
+import gc
 import os
 import sys
 import threading
@@ -29,6 +30,7 @@ from smart_file_organizer.database.db import Database, open_database
 from smart_file_organizer.ui.context import AppContext
 from smart_file_organizer.utils.paths import DATA_DIR_ENV_VAR
 
+_closed_windows: list[bool] = []
 FIXED_MTIME = 1_700_000_000  # deterministic timestamps for synthetic files
 
 
@@ -119,6 +121,14 @@ def is_root_user() -> bool:
     return hasattr(os, "geteuid") and os.geteuid() == 0
 
 
+@pytest.fixture(autouse=True)
+def discard_closed_windows() -> None:
+    """A closed window's leftovers must be finalized here, not by a worker thread of the next test."""
+    if _closed_windows:
+        _closed_windows.clear()
+        gc.collect()
+
+
 @pytest.fixture
 def app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """The real window with a scratch profile. Confirmations are accepted and kept in ``app.questions``."""
@@ -164,6 +174,7 @@ def app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     finally:
         if window is not None:
             window.on_close()
+            _closed_windows.append(True)
         database.close()
 
 

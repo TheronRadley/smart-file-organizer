@@ -113,6 +113,8 @@ work using the old rules and invalidate its approvals. Auto-apply is a separate 
 
 - The Tk main thread owns all widgets. `TaskRunner` queues progress and outcomes from workers
   and delivers them via `after`.
+- The cyclic garbage collector runs on the Tk thread only (`MainThreadCollector`). Discarded widgets leave
+  fonts and variables whose finalizers call Tcl, and on a worker thread that call waits for the Tk loop.
 - SQLite connections are per-thread. Task workers and watcher workers release their own
   connections at teardown. Writes use `BEGIN IMMEDIATE`, readers can proceed in WAL mode.
 - Close signals task cancellation and all watchers before doing any waiting. An `after` callback

@@ -21,7 +21,7 @@ Undo is available for recorded moves when the files and their original locations
 
 <br>
 
-[User Guide](docs/USER_GUIDE.md) · [Safety Guarantees](docs/SAFETY.md) · [Architecture](docs/ARCHITECTURE.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
+[User Guide](docs/USER_GUIDE.md) · [Safety Guarantees](docs/SAFETY.md) · [Architecture](docs/ARCHITECTURE.md) · [Changelog](CHANGELOG.md) · [Releasing](docs/RELEASING.md) · [Contributing](CONTRIBUTING.md)
 
 </div>
 
@@ -33,7 +33,8 @@ Most organizers move first and explain later. This one is built the other way ar
 
 - **Preview before manual moves.** Scan a folder, inspect the exact plan, run a dry run, then apply only the moves you selected.
 - **No-clobber moves.** Previews show how collisions will be handled. Approved moves use the platform’s non-replacing rename and are refused if the destination is no longer free - see [Safety](docs/SAFETY.md) for the exact guarantees and their limits.
-- **Guarded undo and recovery.** History can reverse recorded moves whose files and original locations still pass validation. Interrupted operations are surfaced for recovery; see [Safety](docs/SAFETY.md) for when Undo is unavailable.
+- **Guarded undo and recovery.** History can reverse recorded moves whose files and original locations still pass validation. A batch cut short by a crash or a cancellation can be resumed or undone; see [Safety](docs/SAFETY.md) for when Undo is unavailable.
+- **Optional content checks.** Compare a SHA-256 of every file before and after its move, and again before Undo.
 - **Private by design.** Everything runs on your machine. No accounts, no network requests, no telemetry.
 
 ## Features
@@ -44,7 +45,7 @@ Most organizers move first and explain later. This one is built the other way ar
 | **Duplicate Finder** | Groups identical files by size and SHA-256, reports recoverable space, and never deletes anything |
 | **Large Files** | Surfaces the biggest files above a threshold, with honest incomplete-result warnings |
 | **Automation** | Optional folder monitoring - preview-first by default, waits for files to appear stable, supports cooperative stop |
-| **History & Recovery** | Local move journal, guarded undo, and guidance for interrupted work |
+| **History & Recovery** | Local move journal, guarded undo, resumable batches, and guidance for uncertain files |
 | **Reports** | Export history, scans, and duplicate reports to spreadsheet-safe CSV or JSON |
 
 ## Safety at a glance
@@ -57,6 +58,8 @@ Most organizers move first and explain later. This one is built the other way ar
 The full guarantees, limits, and threat model live in **[docs/SAFETY.md](docs/SAFETY.md)**.
 
 ## Quick start
+
+There is no published release yet, so run the app from source or [build the installer](#building-the-windows-executable-and-installer).
 
 **Requirements:** Windows 10 or 11 · Python 3.12+ (from source) · no administrator rights
 
@@ -76,17 +79,19 @@ for your Python (for example `python3-tk` on Debian/Ubuntu for the distro Python
 `brew install python-tk@3.12` for Homebrew Python 3.12). `pip install .` also provides the
 `smart-file-organizer` command; use the pinned requirements when reproducing CI.
 
-## Building the Windows executable
+## Building the Windows executable and installer
 
 ```powershell
 python -m pip install -r requirements-dev.txt
-python scripts/build_windows.py
-python scripts/smoke_windows.py
+python scripts/build_windows.py             # dist\SmartFileOrganizer\SmartFileOrganizer.exe
+python scripts/smoke_windows.py             # tests it in a temporary profile
+python scripts/build_installer.py           # dist\installer\SmartFileOrganizer-<version>-setup.exe
+python scripts/smoke_installer_windows.py   # installs, updates and uninstalls it
 ```
 
-Output: `dist\SmartFileOrganizer\SmartFileOrganizer.exe`. The **Windows build** workflow uses
-these same scripts, launching the packaged executable in a temporary profile and checking a
-preview → apply → undo round trip before uploading the artifact.
+The installer needs [Inno Setup 6](https://jrsoftware.org/isinfo.php). The **Windows build** workflow
+runs these same scripts and uploads both results. Versions, tags and signing are covered in
+[docs/RELEASING.md](docs/RELEASING.md).
 
 ## Development
 
@@ -97,7 +102,7 @@ ruff check .
 ruff format --check .
 ```
 
-CI also runs a Windows source GUI smoke test, the packaged round trip, and a `pip-audit` dependency audit. Manual checks that need a real Windows desktop are listed in [docs/WINDOWS_SAFETY_CHECKLIST.md](docs/WINDOWS_SAFETY_CHECKLIST.md).
+CI also runs the interface tests on Windows, tests of the packaged app and the installer, a `pip-audit` dependency audit, and the [Windows safety checklist](docs/WINDOWS_SAFETY_CHECKLIST.md). That document also lists the checks that still need a person.
 
 ## Where your data lives
 
@@ -111,7 +116,7 @@ Set `SFO_DATA_DIR` to use a different folder. The app excludes that folder from 
 
 ## Status
 
-Early development (`0.1.0.dev0`) - no installer, code signing, or published release yet. The core logic is covered by an automated test suite on Windows, Linux, and macOS runners; the interface is smoke-tested in CI but has not yet had a full visual review, and the manual Windows safety checklist is still to be run. Honest, specific status - no surprises, just like the app.
+Early development (`0.1.0.dev0`). There is no published release yet, and code signing is prepared but not turned on: it needs a certificate issued to the author. The core logic is tested on Windows, Linux, and macOS runners, and the Windows safety checklist runs on Windows Server 2022, Windows Server 2025 and Windows 11. Still to be done by a person: a full visual review, Windows 10, and a physical USB stick and network share. Honest, specific status - no surprises, just like the app.
 
 ## License
 

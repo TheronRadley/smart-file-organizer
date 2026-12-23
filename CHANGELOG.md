@@ -6,6 +6,35 @@ aims to follow [Semantic Versioning](https://semver.org/) once it has its first 
 
 ## [Unreleased]
 
+### Resume, content verification and installer
+
+#### Added
+- **Resume batch…** in History finishes a batch that a crash, a cancellation or a failed move left
+  incomplete, or finishes an interrupted undo. The approved list is saved before the first move. Files
+  whose location is uncertain are left alone.
+- **Verify file contents when moving (SHA-256)**, an option in Settings that is off by default. It
+  compares each file before and after its move. Undo and Resume compare it again. Results are shown in
+  History and included in exports.
+- A Windows installer for the current user or all users. It refuses to update or uninstall while the app
+  is open, and uninstalling keeps the history that Undo needs.
+- A Windows icon, and version details in the executable's properties.
+- Releases are built from a version tag, with checksums and build attestations. Final versions must be
+  signed. See `docs/RELEASING.md`.
+- The Windows safety checklist runs automatically on three Windows versions for every pull request.
+
+#### Fixed
+- **Undo was always refused on FAT32 and exFAT drives**, such as most USB sticks, because Windows gives a
+  file a new ID there when it moves. The app now records the new ID.
+- Files whose names Windows rewrites (a dot or a space at the end, or reserved names such as `CON.txt`) are
+  reported and left alone. An operation on such a name could have acted on a different file.
+- A file in use by another program is reported as in use instead of "Access denied", and a path beyond
+  the Windows length limit is reported as too long.
+- The window can no longer freeze when Python cleans up discarded window objects on a background thread.
+- A batch that stopped halfway through an undo now counts as partly undone after a restart.
+
+The history database is upgraded when the app starts. Earlier development builds cannot open it
+afterwards.
+
 ### File safety and desktop build
 
 - Organization and Undo now use atomic no-replace renames. Unsupported volumes fail closed;
