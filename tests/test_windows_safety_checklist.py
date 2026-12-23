@@ -317,13 +317,13 @@ def test_checklist5_unusual_names_move_intact_or_are_not_creatable(
         "café ☃ résumé.pdf",
         "report 📄.pdf",
         "a" * 200 + ".txt",
-        "trailing dot.",
-        "trailing space ",
-        "CON.txt",
-        "NUL",
-        "AUX.txt",
         "many.dots.in.name.tar.gz",
     ]
+    if os.name != "nt":
+        # Windows itself normalizes trailing dots/spaces away and reserves
+        # device names such as CON/NUL, so distinct files with those names
+        # cannot exist there to be scanned; POSIX stores them verbatim.
+        candidates += ["trailing dot.", "trailing space ", "CON.txt", "NUL", "AUX.txt"]
     created: dict[str, bytes] = {}
     for name in candidates:
         try:
