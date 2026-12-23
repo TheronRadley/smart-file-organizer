@@ -7,6 +7,8 @@ reads or writes a real user profile or a real user folder.
 from __future__ import annotations
 
 import os
+import sys
+import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -165,10 +167,34 @@ def app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         database.close()
 
 
+def describe_threads(folder: Path) -> str:
+    """Where every other thread is, sampled over 5 seconds, and how the disk responds meanwhile.
+
+    Tells code that ignores a stop request from one system call that the disk is holding up.
+    """
+    seen: dict[str, dict[str, int]] = {}
+    latency = 0.0
+    names = {thread.ident: thread.name for thread in threading.enumerate()}
+    for _sample in range(50):
+        for ident, frame in sys._current_frames().items():
+            if ident != threading.get_ident():
+                where = f"{Path(frame.f_code.co_filename).name}:{frame.f_lineno} {frame.f_locals.get('path', '')}"
+                counts = seen.setdefault(str(names.get(ident)), {})
+                counts[where] = counts.get(where, 0) + 1
+        before = time.monotonic()
+        with open(folder.parent / "probe.bin", "wb") as handle:
+            handle.write(b"x")
+            os.fsync(handle.fileno())
+        latency = max(latency, time.monotonic() - before)
+        time.sleep(0.1)
+    top = {name: sorted(counts.items(), key=lambda item: -item[1])[:4] for name, counts in seen.items()}
+    return f"slowest synced write {latency:.2f} s; samples {top}"
+
+
 def wait_until_idle(app) -> None:
     deadline = time.monotonic() + 30
     while app.runner.any_busy():
-        assert time.monotonic() < deadline, "the background task did not finish"
+        assert time.monotonic() < deadline, describe_threads(app.ctx.data_dir)
         app.update()
         time.sleep(0.01)
     app.update()

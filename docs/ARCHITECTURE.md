@@ -35,6 +35,9 @@ and the interface never reimplements a rule.
 | `core/fileops.py` | `move_no_overwrite`: native atomic no-replace rename; `open_read_no_follow`: guarded read handle. |
 | `core/boundary.py` | Approved root and directory identities, private data exclusion, and descriptor-relative POSIX mutations. |
 | `core/operation_guard.py` | Exclusion for overlapping file operations and history clearing. |
+| `core/hashing.py` | Cancellable SHA-256 of a file, bound to its approved identity. Shared by moves, undo, recovery and duplicates. |
+| `core/resume.py` | `preview_resume` (read-only classification) and `resume_batch`: finishes a batch from the journal. |
+| `core/instance.py` | One running app per data folder, and the named mutex the installer checks. |
 | `core/undo.py` | `preview_undo` (read-only checks) and `undo_batch` (all-or-nothing preflight, then guarded moves). |
 | `core/history.py` | `HistoryRepository`: batches, operations, scan summaries, statistics, recovery. |
 | `core/duplicates.py` | Size grouping, partial and full SHA-256 hashing, change detection. |
@@ -71,6 +74,8 @@ and the interface never reimplements a rule.
    4. Record a `pending` operation row, then recheck the root, directories and full file signature
       in `move_no_overwrite`. Update the row with the outcome. A crash between steps leaves it
       `pending`, which becomes `interrupted` on the next start; History surfaces it either way.
+   5. With verification on, `hash_file_at` reads the source before step 4 and the destination after the
+      outcome is journaled, so a slow check never delays recording a finished move.
 5. The batch ends as `completed`, `partial`, `cancelled` or `interrupted` when an outcome could
    not be recorded. History uses operation rows as well as batch status to discover unresolved work.
 
@@ -82,6 +87,20 @@ and the interface never reimplements a rule.
 3. Otherwise each restore is journaled as `undoing` and guarded again by `move_no_overwrite`.
    A recorded folder is only removed if it is still the same directory and empty. A partial or
    unresolved restore remains visible for retry or recovery.
+
+### Resume
+
+`create_batch` stores every approved move in `planned_moves`, in the transaction that opens the batch. A
+row leaves that table in the same transaction that journals the attempt, so a crash can neither lose nor
+duplicate a file between the two. `preview_resume` then gives each unfinished file one of four actions:
+
+- `move`: untouched, so the approved move runs through `run_operations`, as in a new batch;
+- `record`: it did move, so only history is corrected;
+- `close`: no longer eligible, recorded with the reason;
+- `manual`: uncertain, left as it is.
+
+A batch with any undo activity resumes toward undo. Watcher batches store no planned moves, because no
+person approved those files one by one.
 
 ### Folder monitoring
 
@@ -110,13 +129,17 @@ work using the old rules and invalidate its approvals. Auto-apply is a separate 
 
 Override the location with the `SFO_DATA_DIR` environment variable (used by the test-suite).
 
-### Schema (version 2)
+### Schema (version 3)
 
 - `batches(id, kind, root_name, root_path, dry_run, status, created_at, finished_at, note, root_identity)`
 - `operations(id, batch_id → batches, op_type, source_path, destination_path, size_bytes,
-  modified_ns, file_id, status, error, created_at, undo_status, undo_error, undone_at)`
+  modified_ns, file_id, status, error, created_at, undo_status, undo_error, undone_at, content_hash,
+  content_verified, moved_file_id)`
   with indexes on `batch_id`, `status`, `undo_status`, and `batches.created_at`. For folder creation
-  rows, `file_id` records the directory identity used by Undo cleanup.
+  rows, `file_id` records the directory identity used by Undo cleanup. `moved_file_id` is set only where
+  the move changed the file's ID (FAT32 and exFAT).
+- `planned_moves(id, batch_id → batches, source_path, destination_path, size_bytes, modified_ns, file_id)`:
+  approved moves that have not started
 - `scans(id, root_name, file_count, folder_count, total_bytes, category_counts, issue_count, created_at)`
 
 ## Design decisions
@@ -137,6 +160,13 @@ Override the location with the `SFO_DATA_DIR` environment variable (used by the 
 and `conftest.py` redirects the data folder so the real profile is never read or written. Symlink
 and permission tests skip themselves where the environment does not allow them.
 
-Windows CI also launches the **packaged executable**, navigates its pages, and runs a preview,
-apply and undo against a synthetic file and an isolated data directory. The build and smoke
-scripts in `scripts/` are also the local developer entry points.
+Windows CI also runs, in `build-windows.yml`:
+
+- the **packaged executable**: every page, then preview, cancel, resume, verify and undo on a synthetic
+  file, a restart after being killed, and a normal close;
+- the **installer**: install, run, refusal while the app is open, update and uninstall;
+- the **Windows safety checklist** (`tests/test_windows_checklist.py`) against that installed copy, on
+  three Windows versions, with real locks, junctions, FAT32 and exFAT disks and an SMB share.
+
+The scripts in `scripts/` are also the local developer entry points. Releases are described in
+[RELEASING.md](RELEASING.md).

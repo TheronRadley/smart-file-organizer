@@ -19,7 +19,6 @@ import subprocess
 import sys
 import threading
 import time
-import traceback
 from collections.abc import Iterator
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -40,7 +39,7 @@ from smart_file_organizer.core.undo import UndoError, undo_batch
 from smart_file_organizer.core.watcher import WATCHER_STOPPED, WATCHER_STOPPING, FolderWatcher, WatchConfig
 from smart_file_organizer.database.db import Database
 
-from .conftest import make_file, wait_until_idle
+from .conftest import describe_threads, make_file, wait_until_idle
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Checks real Windows behavior")
 REQUIRED = os.environ.get("SFO_REQUIRE_CHECKLIST") == "1"
@@ -132,11 +131,7 @@ def test_stop_while_scanning(workspace: Path, history: HistoryRepository) -> Non
             assert not watcher.start(), "Start must not create a second watcher while stopping"
         watchers = [thread for thread in threading.enumerate() if thread.name == f"watch-{workspace.name}"]
         assert len(watchers) <= 1
-        requested = time.monotonic()
-        while not watcher.wait_stopped(5):
-            frame = sys._current_frames().get(watchers[0].ident or 0) if watchers else None
-            where = "".join(traceback.format_stack(frame)[-6:]) if frame else "no thread"
-            assert time.monotonic() - requested < 30, f"still stopping in round {_round}: {watcher.events[-3:]} {where}"
+        assert watcher.wait_stopped(30), f"round {_round}: {describe_threads(workspace)}"
         assert watcher.status == WATCHER_STOPPED
     assert caught_stopping >= 5, "the stop was not issued during a scan"
     assert history.count_batches() == 0

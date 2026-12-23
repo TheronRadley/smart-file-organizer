@@ -30,6 +30,13 @@ keep backups of files you cannot replace. Undo reverses moves; it is not a backu
   must be free, and moved files must still match their recorded metadata. Undo only removes an
   empty folder if it can verify that this batch created that directory. Old history may lack
   directory identities; those folders are left in place.
+- **Resuming.** The approved list is saved before the first file moves. After a crash or a cancellation,
+  **Resume batch…** locates every unfinished file first, and applies the same checks as a new move. It
+  never moves a file whose location or identity is uncertain, and it never continues forward with a
+  batch that was being undone. If the batch folder is missing or has been replaced, nothing changes.
+- **Optional content verification.** When turned on, the app records a SHA-256 of each file just before
+  the move and compares it afterwards. Undo and Resume compare it again before acting on that file. A
+  mismatch is reported; the app doesn't move, restore or delete a file because of it.
 - **Export consent.** A new report is published without overwriting a file that appears at the
   chosen name, using the same native no-replace rename. To replace an existing file, confirm
   that file; it is checked again before publication. Report paths inside the active profile
@@ -48,9 +55,21 @@ keep backups of files you cannot replace. Undo reverses moves; it is not a backu
   starts can leave a partial restore. Edited, missing, or replaced files cannot be restored by Undo.
 - **Filesystem support varies.** The rename must be on a single volume with support for a
   no-replace rename and verifiable directory identity. Some network or removable volumes may
-  refuse these operations. The source is not removed if the rename is refused. Device/inode,
-  size and timestamps aren't content hashes; an identical recorded signature cannot distinguish
-  two versions. On filesystems without a file ID, verification is more limited.
+  refuse these operations. The source is not removed if the rename is refused.
+- **Without content verification, contents are not compared.** Device, file ID, size and timestamps
+  aren't content hashes: two versions of a file that share them all look the same. On filesystems
+  without a file ID, the check is more limited.
+- **FAT32 and exFAT (most USB sticks and memory cards) identify files less reliably.** There, moving a file
+  changes its ID. The app records the new ID for Undo. If it is stopped before it can do so, Resume has to
+  recognize that one file by name, size and time, plus its SHA-256 if verification is on. FAT32 also
+  stores local time, so a clock change such as daylight saving can make files look modified; Undo then
+  refuses, and changes nothing.
+- **Verification shows a difference, not its cause.** A mismatch can come from another program or from
+  the drive, and the app keeps no copy of the earlier contents. A second read may also be served from
+  memory rather than from the drive.
+- **Some names are left alone.** On Windows, a name that ends in a dot or a space, or a reserved device name
+  such as `CON.txt`, can make a file operation act on a different file. The scan reports those files
+  and never moves them.
 - **Other programs are not locked out.** The app rechecks paths and file metadata, but those checks
   are not a transaction with another program editing or replacing a file or directory. The native
   rename prevents clobbering a destination; it doesn't prevent other programs from changing files
@@ -67,14 +86,16 @@ keep backups of files you cannot replace. Undo reverses moves; it is not a backu
 
 **Partial or interrupted batch.** In *History*, open the batch and read *Error / reason*. Use
 **Recovery guidance…** for operations that need attention, including ones whose batch was
-previously labeled completed. A move or restore can succeed before its final history write;
+previously labeled completed. **Resume batch…** continues the batch where that is safe. A move or
+restore can succeed before its final history write;
 **Recovery guidance…** uses the journal to compare the recorded file to both paths:
 
 - **Verified:** a regular file matches the recorded identity and available size and timestamp.
-  If an unrecorded forward move is verified at the destination, Undo cannot reverse that move.
+  If an unrecorded forward move is verified at the destination, Resume records it, which lets Undo
+  reverse it.
 - **Missing:** the recorded path couldn't be found.
 - **Unverified:** an entry may be present but may not be the right file, or it could not be checked.
-  Inspect both paths before retrying or removing anything. Two entries can be leftover hard links
+  Resume leaves it alone. Inspect both paths before retrying or removing anything. Two entries can be leftover hard links
   from a batch run by an older version. The app does not delete either for you.
 
 **Undo refused or only partly completed.** Resolve the reported conflict before retrying. A file
