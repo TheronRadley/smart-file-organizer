@@ -54,7 +54,8 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
-addopts = "-ra --strict-markers"
+# Capturing at file-descriptor level makes Tk fail at random on Windows (python/cpython#161620).
+addopts = "-ra --strict-markers --capture=sys"
 markers = [
     "checklist(section, check): covers an item of docs/WINDOWS_SAFETY_CHECKLIST.md; the outcome is written to the run record",
 ]

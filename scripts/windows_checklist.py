@@ -7,6 +7,7 @@ import os
 import platform
 import subprocess
 import sys
+import sysconfig
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -82,7 +83,7 @@ def environment() -> dict[str, str]:
     return {
         "Date": datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC"),
         "Windows": _windows_version(),
-        "Processor": f"{os.environ.get('RUNNER_ARCH') or platform.machine()} (app and Python: {platform.machine()})",
+        "Processor": f"{os.environ.get('RUNNER_ARCH') or platform.machine()} (Python build: {sysconfig.get_platform()})",
         "Application": f"{__version__}, commit {commit[:12]}",
     }
 
